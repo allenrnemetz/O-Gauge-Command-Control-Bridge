@@ -58,9 +58,10 @@ print('   ✅ WTIU now uses mDNS auto-discovery')
         echo "   This version adds Home Assistant support."
         echo "   The bridge can expose a status endpoint for HA monitoring."
         echo ""
-        read -p "   Do you use Home Assistant? (y/n) " -r
+        REPLY="n"  # default to no if stdin isn't interactive (read fails under set -e)
+        read -p "   Do you use Home Assistant? (y/n) " -r || true
         if [[ $REPLY =~ ^[Yy]$ ]]; then
-            read -p "   Enter port (default 8580): " HA_PORT
+            read -p "   Enter port (default 8580): " HA_PORT || true
             HA_PORT=${HA_PORT:-8580}
             python3 -c "
 import json
@@ -106,13 +107,15 @@ fi
 CRON_SCRIPT="/etc/cron.daily/lionel-mth-bridge-log-cleanup"
 if [ ! -f "$CRON_SCRIPT" ]; then
     echo "🧹 Setting up automatic log cleanup..."
-    cat << 'CRONEOF' | sudo tee "$CRON_SCRIPT" > /dev/null
+    # Expand $SCRIPT_DIR at write time - cron runs as root so a literal $HOME
+    # would resolve to /root and never match the real logs directory
+    cat << CRONEOF | sudo tee "$CRON_SCRIPT" > /dev/null
 #!/bin/bash
 # Clean up old bridge logs — keep last 30 days of journald entries
 journalctl --vacuum-time=30d --quiet 2>/dev/null || true
 
 # Also clean up any log files in the install directory (older than 30 days)
-find "$HOME/lionel-mth-bridge/logs" -name "*.log" -mtime +30 -delete 2>/dev/null || true
+find "$SCRIPT_DIR/logs" -name "*.log" -mtime +30 -delete 2>/dev/null || true
 CRONEOF
     sudo chmod +x "$CRON_SCRIPT"
 fi

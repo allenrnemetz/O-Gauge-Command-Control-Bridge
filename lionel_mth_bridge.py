@@ -34,7 +34,6 @@ import socket
 import subprocess
 import threading
 import time
-from queue import Empty, Queue
 from threading import Lock
 
 import serial
@@ -47,7 +46,7 @@ except Exception:
 
 # Thunder sound player helper
 
-def play_thunder(delay_ms: int, sound_dir: str = "/home/arnemetz/Layout Sounds", _audio_device: str = "plughw:2,0") -> None:
+def play_thunder(delay_ms: int, sound_dir: str = "/home/arnemetz/Layout Sounds", audio_device: str = "plughw:2,0") -> None:
     """Play thunder sound after a delay (simulates distance from lightning).
 
     Selects appropriate thunder file based on delay:
@@ -59,7 +58,7 @@ def play_thunder(delay_ms: int, sound_dir: str = "/home/arnemetz/Layout Sounds",
     Args:
         delay_ms: Delay in milliseconds before playing thunder
         sound_dir: Directory containing thunder WAV files
-        _audio_device: ALSA audio device (e.g. "plughw:2,0" for USB audio) - unused
+        audio_device: ALSA audio device (e.g. "plughw:2,0" for USB audio)
     """
     time.sleep(delay_ms / 1000.0)
     
@@ -102,11 +101,25 @@ def play_thunder(delay_ms: int, sound_dir: str = "/home/arnemetz/Layout Sounds",
     
     if sound_file:
         try:
-            # Use pw-play (PipeWire) instead of aplay for compatibility with modern audio systems
-            subprocess.Popen(['pw-play', sound_file], 
-                           stdout=subprocess.DEVNULL, 
+            # Route to the configured ALSA device via aplay; fall back to
+            # pw-play (PipeWire default device) when no device is set or
+            # aplay isn't installed
+            if audio_device:
+                cmd = ['aplay', '-D', audio_device, sound_file]
+            else:
+                cmd = ['pw-play', sound_file]
+            subprocess.Popen(cmd,
+                           stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL)
             logger.info(f"🌩️ Thunder: {sound_file} (delay {delay_ms}ms)")
+        except FileNotFoundError:
+            try:
+                subprocess.Popen(['pw-play', sound_file],
+                               stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
+                logger.info(f"🌩️ Thunder: {sound_file} (delay {delay_ms}ms)")
+            except Exception as e:
+                logger.debug(f"Thunder playback failed: {e}")
         except Exception as e:
             logger.debug(f"Thunder playback failed: {e}")
 
@@ -148,6 +161,15 @@ MTH_LASHUP_DCS_NO = 102  # DCS engine number for lashups
 # Configure logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
+
+def _atomic_json_dump(path, data):
+    """Write JSON atomically: temp file + rename so a crash mid-write
+    can't leave a truncated file behind."""
+    tmp = path + ".tmp"
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(data, f, indent=2)
+    os.replace(tmp, path)
+
 
 class Config:
     def __init__(self):
@@ -244,8 +266,14 @@ class Config:
 
     def load(self):
         if os.path.exists(self.config_file):
-            with open(self.config_file, 'r', encoding='utf-8') as f:
-                return Config.deep_merge(self.defaults, json.load(f))
+            try:
+                with open(self.config_file, 'r', encoding='utf-8') as f:
+                    return Config.deep_merge(self.defaults, json.load(f))
+            except Exception as e:
+                # Corrupt/truncated config - fall back to defaults rather
+                # than crash the whole bridge at startup
+                logger.error(f"❌ Config load failed ({self.config_file}): {e} - using defaults")
+                return dict(self.defaults)
         return self.defaults
     
     def save(self, config):
@@ -253,99 +281,9 @@ class Config:
         config_dir = os.path.dirname(self.config_file)
         if config_dir and not os.path.exists(config_dir):
             os.makedirs(config_dir, exist_ok=True)
-        with open(self.config_file, 'w', encoding='utf-8') as f:
-            json.dump(config, f, indent=2)
+        _atomic_json_dump(self.config_file, config)
 
-class CommandQueue:
-    def __init__(self, max_size=100):
-        self.queue = Queue(maxsize=max_size)
-        self.processor_thread = None
-        self.running = False
-        self.max_size = max_size
-        self.processing_interval = 0.01  # 10ms between commands
-        self.last_command_time = {}
-        self.command_cooldown = 0.05  # 50ms cooldown for same command type
-        self.bridge: LionelMTHBridge | None = None  # set in start(); declared here for pylint W0201
 
-    def start(self, bridge):
-        self.bridge = bridge
-        self.running = True
-        self.processor_thread = threading.Thread(target=self._process_queue, daemon=True)
-        self.processor_thread.start()
-        logger.info("🚀 Command queue started")
-    
-    def add_command(self, command):
-        """Add command to queue with cooldown checking"""
-        try:
-            # Check for command cooldown to prevent flooding
-            cmd_key = f"{command.get('type', 'unknown')}_{command.get('engine', 0)}"
-            current_time = time.time()
-            
-            # Check if we should throttle this command
-            if cmd_key in self.last_command_time:
-                time_since_last = current_time - self.last_command_time[cmd_key]
-                if time_since_last < self.command_cooldown:
-                    logger.debug(f"🚦 Command throttled: {cmd_key} ({time_since_last:.3f}s ago)")
-                    return False
-            
-            # Add to queue (will block if full)
-            self.queue.put(command, timeout=0.1)
-            self.last_command_time[cmd_key] = current_time
-            logger.debug(f"📝 Queued command: {cmd_key}")
-            return True
-            
-        except queue.Full:
-            logger.warning("⚠️ Command queue full - dropping command")
-            return False
-        except Exception as e:
-            logger.error(f"❌ Queue error: {e}")
-            return False
-    
-    def stop(self):
-        logger.info("🛑 Stopping command queue...")
-        self.running = False
-        if self.processor_thread and self.processor_thread.is_alive():
-            self.processor_thread.join(timeout=1.0)
-        
-        # Clear remaining items
-        while not self.queue.empty():
-            try:
-                self.queue.get_nowait()
-                self.queue.task_done()
-            except Exception:
-                break
-        
-        logger.info("✅ Command queue stopped")
-    
-    def get_queue_size(self):
-        return self.queue.qsize()
-    
-    def _process_queue(self):
-        """Process commands from queue with rate limiting"""
-        while self.running:
-            try:
-                command = self.queue.get(timeout=0.1)
-                if command:
-                    # Process command
-                    if self.bridge is None:
-                        continue
-                    success = self.bridge.send_to_mth(command)
-                    if success:
-                        logger.debug(f"✅ Processed: {command.get('type', 'unknown')}")
-                    else:
-                        logger.warning(f"❌ Failed to process: {command.get('type', 'unknown')}")
-                    
-                    self.queue.task_done()
-                    
-                    # Rate limiting - wait between commands
-                    time.sleep(self.processing_interval)
-                else:
-                    continue
-            except Empty:
-                continue
-            except Exception as e:
-                logger.error(f"❌ Queue processing error: {e}")
-                time.sleep(0.1)  # Prevent tight error loop
 
 class LegacyProtocolParser:
     """Parser for Legacy (TMCC2) protocol with 200-step speed control"""
@@ -673,42 +611,6 @@ class LegacyProtocolParser:
 
         return None
     
-    def parse_multiword_command(self, packet):
-        """Parse Legacy multi-word command (0xFB)
-        
-        Multi-word commands are 9 bytes (3 words):
-        Word 1: 0xF8/0xF9, Address, Parameter Index (0x0C = Effects, 0x0D = Lighting)
-        Word 2: 0xFB, Address+E/T, Parameter Data
-        Word 3: 0xFB, Address+E/T, Checksum
-        
-        For Effects (index 0x0C):
-        - 0x00 = Smoke Off
-        - 0x01 = Smoke Low
-        - 0x02 = Smoke Medium
-        - 0x03 = Smoke High
-        
-        The 0xFB packet contains the Parameter Data in byte 2 (lower 4 bits)
-        """
-        if len(packet) < 3:
-            return None
-            
-        # Extract address from byte 1 (bits 6-1 are address, bit 0 is E/T flag)
-        address = (packet[1] >> 1) & 0x7F
-        # Parameter Data is in byte 2
-        param_data = packet[2] & 0x0F
-        
-        logger.info(f"🔧 Multi-word 0xFB: addr={address}, param_data=0x{param_data:02x}")
-        
-        # Check if this is a smoke command (param_data 0x00-0x03)
-        # We detect smoke commands by the data value pattern
-        if param_data <= 0x03:
-            # This looks like a smoke level command
-            smoke_levels = {0x00: 'off', 0x01: 'low', 0x02: 'med', 0x03: 'high'}
-            smoke_value = smoke_levels.get(param_data, 'off')
-            logger.info(f"💨 Smoke command detected: {smoke_value} for engine {address}")
-            return {'type': 'smoke_direct', 'value': smoke_value, 'engine': address, 'protocol': 'legacy'}
-        
-        return None
 
     def parse_legacy_train_command(self, packet):
         """Parse Legacy Train command (0xF9) - train/lashup commands"""
@@ -1036,8 +938,7 @@ class LashupManager:
                 'mth_engines_in_lashup': self.mth_engines_in_lashup,
                 'engine_list_strings': self.engine_list_strings
             }
-            with open(self.lashup_file, 'w', encoding='utf-8') as f:
-                json.dump(data, f, indent=2)
+            _atomic_json_dump(self.lashup_file, data)
             logger.info(f"💾 Saved {len(self.tr_to_mth)} lashup mappings to disk")
         except Exception as e:
             logger.error(f"❌ Could not save lashup mappings: {e}")
@@ -1136,8 +1037,7 @@ class LashupManager:
             logger.info("🚂 Base 3 will handle Lionel engines, WTIU will handle MTH engines")
         
         self.lashup_engines[tr_id] = engine_ids
-        self.mth_engines_in_lashup[tr_id] = mth_engine_ids
-        
+
         # Always force a new lashup ID to bypass WTIU cache
         # The WTIU caches lashup configurations and doesn't update them
         # when we send a new U command with the same lashup ID
@@ -1382,7 +1282,8 @@ class Base3WiFiClient:
         if not self.socket or not self.connected:
             return None
         deadline = time.time() + timeout
-        buffer = ""
+        hex_tail = ""          # odd leftover hex char between recv()s
+        binbuf = bytearray()   # decoded bytes awaiting a complete packet
         while time.time() < deadline:
             try:
                 self.socket.settimeout(max(0.1, deadline - time.time()))
@@ -1390,28 +1291,47 @@ class Base3WiFiClient:
                     data = self.socket.recv(4096)
                 if not data:
                     return None
-                buffer += data.decode('ascii', errors='ignore')
-                # Parse complete packets from the buffer
+                # The stream is pair-aligned hex; hold an odd trailing char
+                # so alignment survives TCP chunk splits.
+                text = hex_tail + data.decode('ascii', errors='ignore')
+                if len(text) % 2:
+                    hex_tail = text[-1]
+                    text = text[:-1]
+                else:
+                    hex_tail = ""
+                try:
+                    binbuf.extend(bytes.fromhex(text))
+                except ValueError:
+                    pass  # noise in stream - keep what decoded
+
+                # Frame packets on the BINARY bytes. Scanning the hex text for
+                # 'D1'/'DF' false-matches stuffed sequences (escaped D1 arrives
+                # as 'DED1') - decoded bytes let us check stuffing properly.
                 while True:
-                    # Find SOP (D1) and EOP (DF) in the hex string
-                    sop_pos = buffer.find('D1')
-                    if sop_pos < 0:
-                        buffer = ""
+                    # Find SOP - a D1 preceded by PDI_STF is escaped data, not framing
+                    sop = -1
+                    for i in range(len(binbuf)):
+                        if binbuf[i] == PDI_SOP and (i == 0 or binbuf[i - 1] != PDI_STF):
+                            sop = i
+                            break
+                    if sop < 0:
+                        binbuf.clear()
                         break
-                    eop_pos = buffer.find('DF', sop_pos)
-                    if eop_pos < 0:
-                        # Incomplete packet, keep buffer from SOP
-                        buffer = buffer[sop_pos:]
-                        break
-                    # Extract one packet (SOP...EOP inclusive, 2 chars each)
-                    hex_packet = buffer[sop_pos:eop_pos + 2]
-                    remaining = buffer[eop_pos + 2:]
-                    buffer = remaining
-                    try:
-                        raw = bytes.fromhex(hex_packet)
-                    except ValueError:
-                        continue  # Not valid hex, skip
-                    # Check if this is the packet we want
+                    if sop:
+                        del binbuf[:sop]
+                    eop = -1
+                    for j in range(1, len(binbuf)):
+                        if binbuf[j] == PDI_EOP and binbuf[j - 1] != PDI_STF:
+                            eop = j
+                            break
+                    if eop < 0:
+                        break  # Incomplete packet, wait for more data
+                    raw = bytes(binbuf[:eop + 1])  # SOP..EOP inclusive
+                    del binbuf[:eop + 1]
+                    # Checksum: payload (+stuff bytes) + checksum byte sum to 0
+                    if len(raw) < 4 or (sum(raw[1:-1]) & 0xFF) != 0:
+                        logger.debug(f"📡 Base 3 WiFi: dropping packet, bad checksum: {raw.hex()}")
+                        continue
                     if expected_cmd is not None and len(raw) >= 2:
                         if raw[1] == expected_cmd:
                             return raw
@@ -1420,10 +1340,7 @@ class Base3WiFiClient:
                     else:
                         return raw
             except TimeoutError:
-                if buffer:
-                    # Try to parse what we have
-                    continue
-                return None
+                continue
             except Exception as e:
                 logger.debug(f"📡 Base 3 WiFi recv error: {e}")
                 return None
@@ -1492,18 +1409,6 @@ class Base3WiFiClient:
                 result.append(data[i])
                 i += 1
         return bytes(result)
-
-    @staticmethod
-    def _verify_checksum(data: bytes) -> bool:
-        """Verify PDI checksum. data includes SOP and EOP."""
-        if len(data) < 4:
-            return False
-        # Sum all bytes between SOP and checksum
-        total = 0
-        for b in data[1:-2]:  # Skip SOP and last 2 (checksum + EOP)
-            total += b
-        expected = 0xFF & (0 - total)
-        return expected == data[-2]
 
     def _parse_engine_response(self, data: bytes, engine_id: int) -> dict | None:
         """Parse BASE_MEMORY response into engine record."""
@@ -1617,22 +1522,22 @@ class PdiClient:
     
     @staticmethod
     def _unstuff_bytes(data: bytes) -> bytes:
-        """Remove PDI byte stuffing"""
+        """Remove PDI byte stuffing.
+
+        Wire format inserts PDI_STF before the reserved byte VERBATIM - the
+        escaped byte is transmitted unchanged (verified against PyTrain
+        pdi_req.py::calculate_checksum). Do NOT transform it.
+        """
         result = bytearray()
         i = 0
         while i < len(data):
             if data[i] == PDI_STF and i + 1 < len(data):
-                result.append(data[i + 1] ^ 0x80)
+                result.append(data[i + 1])
                 i += 2
             else:
                 result.append(data[i])
                 i += 1
         return bytes(result)
-    
-    @staticmethod
-    def _verify_checksum(data: bytes) -> bool:
-        """Verify PDI checksum (two's complement - sum of all bytes should be 0)"""
-        return (sum(data) & 0xFF) == 0
     
     def build_train_read_request(self, train_id: int) -> bytes:
         """Build PDI request to read train data from Base 3"""
@@ -1759,16 +1664,17 @@ class PdiClient:
     def parse_train_response(self, data: bytes) -> dict | None:
         """Parse PDI train response data"""
         try:
+            # Verify checksum on the STUFFED stream - the sender's checksum
+            # covers the stuff bytes, so it must be checked before unstuffing
+            if len(data) < 3 or (sum(data) & 0xFF) != 0:
+                logger.warning(f"⚠️ PDI checksum failed for response: {data.hex()}")
+                return None
+
             # Unstuff the data
             unstuffed = self._unstuff_bytes(data)
-            
+
             if len(unstuffed) < 3:
                 logger.warning(f"⚠️ PDI response too short: {len(unstuffed)} bytes")
-                return None
-            
-            # Verify checksum (two's complement - sum should be 0)
-            if not self._verify_checksum(unstuffed):
-                logger.warning(f"⚠️ PDI checksum failed for response: {unstuffed.hex()}")
                 return None
             
             # Skip header: cmd(1) + train_id(1) + action(1) = 3 bytes, remove checksum
@@ -1895,15 +1801,16 @@ class PdiClient:
     def _parse_engine_response(self, data: bytes) -> dict | None:
         """Parse PDI BASE_MEMORY response data into engine library record"""
         try:
+            # Verify checksum on the STUFFED stream - the sender's checksum
+            # covers the stuff bytes, so it must be checked before unstuffing
+            if len(data) < 12 or (sum(data) & 0xFF) != 0:
+                logger.debug(f"📡 PDI: Engine response checksum failed: {data.hex()}")
+                return None
+
             # Unstuff the data
             unstuffed = self._unstuff_bytes(data)
 
             if len(unstuffed) < 11:
-                return None
-
-            # Verify checksum
-            if not self._verify_checksum(unstuffed):
-                logger.debug(f"📡 PDI: Engine response checksum failed: {unstuffed.hex()}")
                 return None
 
             # BASE_MEMORY response header:
@@ -2496,12 +2403,7 @@ class LionelMTHBridge:
         self.auto_reconnect = True
         self.connection_check_interval = 5  # seconds
         self.max_reconnect_attempts = 10
-        
-        # Initialize command queue with configuration
-        queue_settings = self.settings.get('queue_settings', {})
-        max_queue_size = queue_settings.get('max_queue_size', 100)
-        self.command_queue = CommandQueue(max_size=max_queue_size)
-        
+
         # Apply configuration settings to other attributes
         connection_settings = self.settings.get('connection_settings', {})
         self.connection_check_interval = connection_settings.get('connection_check_interval', 5)
@@ -2540,8 +2442,6 @@ class LionelMTHBridge:
         # TMCC direction tracking per engine
         self.engine_directions = {}  # {engine_number: current_direction}
         
-        # TMCC quillable whistle state
-        self.quillable_whistle_on = False
         self.whistle_pitch = 1  # 1-5 for different pitches
         
         # Bell and ProtoWhistle state tracking per engine
@@ -2676,6 +2576,7 @@ class LionelMTHBridge:
         self._headlight_debounce_time = {}
         self._tmcc_buffer = bytearray()
         self._consist_cmd_buffer = bytearray()
+        self._consist_lock = threading.Lock()  # guards _consist_cmd_buffer/_pending_consist_engines
         self._pending_consist_engines = {}
         self._lashup_creation_timers = {}
         self._consist_engine_position = {}
@@ -2923,18 +2824,7 @@ class LionelMTHBridge:
                 return {'type': 'function', 'value': 'aux2_option2'}
             elif data_field == 0x0F:  # Aux2 On (01111)
                 return {'type': 'function', 'value': 'aux2_on'}
-            elif data_field == 0x10:  # Aux2 Option 3 (10000) - Quillable Whistle Toggle
-                # Toggle quillable whistle state
-                current_state = getattr(self, 'quillable_whistle_on', False)
-                new_state = not current_state
-                self.quillable_whistle_on = new_state
-                if new_state:
-                    logger.info("🔧 DEBUG: Quillable whistle ON (toggled)")
-                    return {'type': 'function', 'value': 'whistle_on'}
-                else:
-                    logger.info("🔧 DEBUG: Quillable whistle OFF (toggled)")
-                    return {'type': 'function', 'value': 'whistle_off'}
-            elif data_field == 0x10:  # Keypad 0 - Numeric 0
+            elif data_field == 0x10:  # Keypad 0 - Numeric 0 (TMCC1_ENG_NUMERIC_COMMAND|0 = RESET)
                 logger.info("🔧 DEBUG: Keypad 0 - Numeric 0 detected")
                 return {'type': 'function', 'value': 'numeric_0'}
             elif data_field == 0x11:  # (10001) - Button 1 = Volume UP
@@ -2966,10 +2856,13 @@ class LionelMTHBridge:
             elif data_field == 0x1C:  # Horn (11100) - Whistle button - HOLD MODE
                 # Update last whistle time for timeout detection
                 self.last_whistle_time = time.time()
-                
+
                 if not self.button_states.get('horn', False):
-                    # First press - turn whistle on
+                    # First press - turn whistle on; remember which engine
+                    # so the timeout-off goes to the same one even if the
+                    # user switches engine context while holding
                     self.button_states['horn'] = True
+                    self._whistle_engine = self.current_lionel_engine
                     logger.info("🔧 DEBUG: Horn button PRESSED - Whistle ON")
                     return {'type': 'function', 'value': 'horn'}
                 else:
@@ -3005,11 +2898,8 @@ class LionelMTHBridge:
                 logger.info("🔧 DEBUG: Horn 2 / Secondary whistle detected")
                 return {'type': 'function', 'value': 'horn2'}
 
-            # Direction commands
-            elif data_field in [0xE0, 0xE1, 0xE2, 0xE3, 0xE4, 0xE5, 0xE6]:
-                return {'type': 'direction', 'value': 'forward'}
-            elif data_field in [0xE8, 0xE9, 0xEA, 0xEB, 0xEC, 0xED, 0xEE]:
-                return {'type': 'direction', 'value': 'reverse'}
+            # (Direction is expressed via data_field 0x00/0x01/0x03 above;
+            #  values >= 0x20 are impossible - data_field is masked to 0x1F)
 
         elif cmd_field == 0x01:  # Momentum and other action commands (binary 01)
             # TMCC1 momentum: 0x28=low, 0x29=medium, 0x2A=high
@@ -3030,11 +2920,15 @@ class LionelMTHBridge:
                 last_time = self.last_command_time.get(f"{self.current_lionel_engine}_speed", 0)
                 
                 if current_time - last_time > 0.3:  # Debounce for speed
-                    # Map data_field to speed change
-                    speed_map = {0x0A: 5, 0x09: 4, 0x08: 3, 0x07: 2, 0x06: 1, 
+                    # Map data_field to speed change - unknown encodings
+                    # produce no command rather than a change of 0
+                    speed_map = {0x0A: 5, 0x09: 4, 0x08: 3, 0x07: 2, 0x06: 1,
                                  0x05: 0, 0x04: -1, 0x03: -2, 0x02: -3, 0x01: -4, 0x00: -5}
-                    speed_change = speed_map.get(data_field, 0)
-                    
+                    if data_field not in speed_map:
+                        logger.debug(f"🔧 DEBUG: Unhandled relative speed data 0x{data_field:02x}")
+                        return None
+                    speed_change = speed_map[data_field]
+
                     self.last_command_time[f"{self.current_lionel_engine}_speed"] = current_time
                     logger.info(f"🔧 DEBUG: Relative speed change: {speed_change}")
                     return {'type': 'speed', 'value': speed_change}
@@ -4289,8 +4183,7 @@ class LionelMTHBridge:
                 'available_mth_engines': self.available_mth_engines,
                 'engine_names': self.engine_names
             }
-            with open(self.ENGINE_MAPPINGS_FILE, 'w', encoding='utf-8') as f:
-                json.dump(data, f, indent=2)
+            _atomic_json_dump(self.ENGINE_MAPPINGS_FILE, data)
             logger.info(f"💾 Saved {len(self.discovered_mth_engines)} engine mappings to disk")
         except Exception as e:
             logger.error(f"❌ Could not save engine mappings: {e}")
@@ -4976,6 +4869,7 @@ class LionelMTHBridge:
         
         try:
             for attempt in range(max_retries):
+                retry_needed = False
                 try:
                     with self.mth_lock:
                         # Flush any pending data in the socket buffer
@@ -5046,8 +4940,8 @@ class LionelMTHBridge:
                             if is_u_response:
                                 # After creating lashup, send 'y' command to select head engine
                                 # Mark's RTC: "apparently the WTIU requires a 'yX' command after the 'U' command"
-                                if len(engine_list) >= 2:
-                                    head_engine_dcs = int(engine_list[:2], 16) & 0x7F  # Remove reverse bit
+                                if len(engine_list_no_comma) >= 2:
+                                    head_engine_dcs = int(engine_list_no_comma[:2], 16) & 0x7F  # Remove reverse bit
                                     select_head_cmd = f"y{head_engine_dcs}\r\n"
                                     logger.info(f"🔗 Selecting head engine {head_engine_dcs} for lashup")
                                     self.mth_socket.send(select_head_cmd.encode())
@@ -5062,30 +4956,29 @@ class LionelMTHBridge:
                                 logger.info(f"✅ MTH lashup {mth_lashup_id} created successfully on attempt {attempt + 1}")
                                 return True
                             elif "timeout" in response.lower() or "error" in response.lower():
-                                # DCS timeout or error - retry
+                                # DCS timeout or error - retry (sleep happens below,
+                                # outside mth_lock, so other commands aren't blocked)
                                 logger.warning(f"⚠️ Lashup creation failed (attempt {attempt + 1}/{max_retries}): {response.strip()}")
-                                if attempt < max_retries - 1:
-                                    # Wait before retry - give WTIU time to recover
-                                    time.sleep(retry_interval)
-                                    continue
+                                retry_needed = True
                             else:
                                 logger.warning(f"⚠️ Unexpected lashup response: {response}")
                                 return False
-                                
+
                         except TimeoutError:
                             logger.warning(f"⚠️ Lashup creation timeout (attempt {attempt + 1}/{max_retries})")
-                            if attempt < max_retries - 1:
-                                time.sleep(retry_interval)
-                                continue
                             # On final attempt, assume success (some commands don't return response)
-                            return True
-                            
+                            if attempt == max_retries - 1:
+                                return True
+                            retry_needed = True
+
                 except Exception as e:
                     logger.error(f"❌ MTH lashup creation error (attempt {attempt + 1}/{max_retries}): {e}")
-                    if attempt < max_retries - 1:
-                        time.sleep(retry_interval)
-                        continue
-                    return False
+                    retry_needed = True
+
+                # Wait between retries OUTSIDE mth_lock so engine commands
+                # aren't blocked for the duration of the retry sequence
+                if retry_needed and attempt < max_retries - 1:
+                    time.sleep(retry_interval)
             
             logger.error(f"❌ MTH lashup {mth_lashup_id} creation failed after {max_retries} attempts")
             return False
@@ -5117,12 +5010,24 @@ class LionelMTHBridge:
                     
                     # Send m4 (remove from lashup) then F0 (feature reset) to each engine
                     # Per Mark's RTC: after m4, send F0 to reset engine features
+                    # NOTE: mth_engines entries may carry the 0x80 reverse flag
+                    # (e.g. 0xD7 = DCS 87 reversed) - mask it before resolving.
+                    # Reverse-map DCS -> Lionel via the known mappings instead of
+                    # assuming lionel = dcs - 1.
+                    dcs_to_lionel = {}
+                    for src in (self.engine_mappings, self.discovered_mth_engines):
+                        for lid, did in src.items():
+                            try:
+                                dcs_to_lionel[int(did)] = int(lid)
+                            except (TypeError, ValueError):
+                                continue
                     for mth_id in mth_engines:
-                        lionel_id = mth_id - 1  # Convert MTH ID back to Lionel
-                        logger.info(f"🔗 Sending m4 (break lashup) to engine {lionel_id} (MTH {mth_id})")
+                        dcs_id = mth_id & 0x7F  # Strip reverse flag bit
+                        lionel_id = dcs_to_lionel.get(dcs_id, dcs_id - 1)
+                        logger.info(f"🔗 Sending m4 (break lashup) to engine {lionel_id} (MTH {dcs_id})")
                         self.send_wtiu_command("m4", engine=lionel_id)
                         time.sleep(0.1)  # Brief delay between commands
-                        logger.info(f"🔗 Sending F0 (feature reset) to engine {lionel_id} (MTH {mth_id})")
+                        logger.info(f"🔗 Sending F0 (feature reset) to engine {lionel_id} (MTH {dcs_id})")
                         self.send_wtiu_command("F0", engine=lionel_id)
                         time.sleep(0.1)  # Brief delay between commands
                 # Remove from queried set so we can query again after rebuild
@@ -6409,182 +6314,192 @@ class LionelMTHBridge:
     def lionel_listener(self):
         """Listen for TMCC packets from Lionel Base 3"""
         logger.info("🎯 Monitoring Lionel Base 3 for TMCC packets...")
-        packet_count = 0
+        self._packet_count = 0
         last_activity = time.time()
-        
+
         while self.running:
             try:
                 self._service_aux1_prefixes()
+
+                # Hold lionel_lock only for the serial read - parsing and the
+                # WTIU network I/O it triggers run outside the lock so PDI
+                # queries and other serial users aren't starved by timeouts.
+                data = None
                 with self.lionel_lock:
-                    if self.lionel_serial and self.lionel_serial.is_open:
-                        # Check for any data in the buffer
-                        if self.lionel_serial.in_waiting > 0:
-                            data = self.lionel_serial.read(self.lionel_serial.in_waiting)
-                            last_activity = time.time()
-                            logger.info(f"🔍 Received {len(data)} bytes: {data.hex()}")
-                            
-                            # Broadcast to TCP proxy clients (PyTrain, etc.)
-                            if self.serial_tcp_proxy:
-                                self.serial_tcp_proxy.broadcast(data)
-                            
-                            # Check for PDI packets (consist broadcasts from Base 3)
-                            # PDI packets start with 0xD1 (SOP) and end with 0xDF (EOP)
-                            if PDI_SOP in data:
-                                self._process_pdi_broadcast(data)
-                            
-                            # Check for 9-byte TRAIN_ADDRESS/TRAIN_UNIT multi-word commands
-                            # Format: F8 <engine> 42/43 FB <engine> <data1> FB <engine> <data2>
-                            # 0x42 = TRAIN_ADDRESS (assigns engine to train)
-                            # 0x43 = TRAIN_UNIT (sets position: HEAD_FWD, TAIL_REV, etc.)
-                            self.process_consist_commands(data)
-                            
-                            # Buffer for handling fragmented TMCC packets
-                            if not hasattr(self, '_tmcc_buffer'):
-                                self._tmcc_buffer = bytearray()
-                            
-                            # Add new data to buffer
-                            self._tmcc_buffer.extend(data)
-                            
-                            # Process complete packets from buffer
-                            while len(self._tmcc_buffer) >= 3:
-                                # Look for TMCC packet start bytes
-                                # NOTE: 0xFB is NOT a start byte - it's a continuation marker for multi-word commands
-                                # Valid start bytes: 0xFE (TMCC1), 0xF8 (Legacy Engine), 0xF9 (Legacy Train)
-                                start_idx = -1
-                                for i in range(len(self._tmcc_buffer) - 2):
-                                    if self._tmcc_buffer[i] in [0xFE, 0xF8, 0xF9]:
-                                        start_idx = i
-                                        break
-                                
-                                if start_idx == -1:
-                                    # No valid start byte found, clear buffer up to last 2 bytes
-                                    self._tmcc_buffer = self._tmcc_buffer[-2:]
-                                    break
-                                
-                                # Remove any garbage before the start byte
-                                if start_idx > 0:
-                                    logger.debug(f"🔧 Discarding {start_idx} bytes before start byte")
-                                    self._tmcc_buffer = self._tmcc_buffer[start_idx:]
-                                
-                                if len(self._tmcc_buffer) < 3:
-                                    break  # Need more data
-                                
-                                # Check if this is a multi-word command (9 bytes total)
-                                # Multi-word: F8/F9 + 2 bytes, then FB + 2 bytes, then FB + 2 bytes
-                                # The words often arrive in separate serial reads - if the 4th
-                                # byte is FB we must wait for the rest instead of consuming the
-                                # leader as a standalone command (orphaned FB words are not
-                                # valid packets and get discarded by resync, losing the command).
-                                first_byte = self._tmcc_buffer[0]
-                                is_multiword = False
+                    if (self.lionel_serial and self.lionel_serial.is_open
+                            and self.lionel_serial.in_waiting > 0):
+                        data = self.lionel_serial.read(self.lionel_serial.in_waiting)
 
-                                if first_byte in [0xF8, 0xF9]:
-                                    if len(self._tmcc_buffer) >= 4 and self._tmcc_buffer[3] == 0xFB:
-                                        if len(self._tmcc_buffer) < 9:
-                                            break  # continuation words still in flight
-                                        if self._tmcc_buffer[6] == 0xFB:
-                                            is_multiword = True
-                                        # else malformed - consume leader, resync drops the rest
-                                    elif len(self._tmcc_buffer) == 3:
-                                        # Only the leader word is buffered. Parameter-index
-                                        # commands are always multi-word leaders - wait for
-                                        # the continuation words before consuming it.
-                                        # PyTrain indices: 0x6F=variable, 0x71=param assign,
-                                        # 0x72=dialog, 0x74=effects, 0x76=masking,
-                                        # 0x7C=smoke, 0x7D=lighting, 0x7E=target speed.
-                                        # 0x140 (R4LC) is NOT included - it collides with
-                                        # relative-speed -5, a common real command.
-                                        cmd_field = ((self._tmcc_buffer[1] << 8) | self._tmcc_buffer[2]) & 0x1FF
-                                        if cmd_field in (0x16F, 0x171, 0x172, 0x174,
-                                                         0x176, 0x17C, 0x17D, 0x17E):
-                                            break  # wait for continuation words
-                                
-                                if is_multiword:
-                                    # Extract 9-byte multi-word packet
-                                    packet = bytes(self._tmcc_buffer[:9])
-                                    self._tmcc_buffer = self._tmcc_buffer[9:]
-                                    packet_count += 1
-                                    logger.info(f"🎯 Multi-word Packet #{packet_count}: {packet.hex()}")
-                                    
-                                    # Parse multi-word command (smoke, effects, etc.)
-                                    command = self._parse_multiword_packet(packet)
-                                    if command:
-                                        protocol = command.get('protocol', 'legacy')
-                                        logger.info(f"📤 {protocol.upper()}: {command.get('type')} = {command.get('value')}")
-                                        if self.handle_lashup_command(command):
-                                            logger.info("🔗 Lashup command handled")
-                                            continue
-                                        if protocol in ('legacy', 'legacy_train'):
-                                            if self.send_to_mth_with_legacy(command):
-                                                logger.info("✅ Legacy → MTH")
-                                    continue
-                                
-                                # Extract 3-byte packet
-                                packet = bytes(self._tmcc_buffer[:3])
-                                self._tmcc_buffer = self._tmcc_buffer[3:]
-                                
-                                packet_count += 1
-                                logger.info(f"🎯 TMCC Packet #{packet_count}: {packet.hex()}")
-                                
-                                # Parse and forward (handles both TMCC1 and Legacy)
-                                command = self.parse_packet(packet)
-                                if command:
-                                    protocol = command.get('protocol', 'tmcc1')
-                                    logger.info(f"📤 {protocol.upper()}: {command.get('type')} = {command.get('value')}")
-                                    
-                                    # Check for lashup commands first
-                                    if self.handle_lashup_command(command):
-                                        logger.info("🔗 Lashup command handled")
-                                        continue
+                if data:
+                    last_activity = time.time()
+                    self._handle_serial_data(data)
+                elif time.time() - last_activity > 10:
+                    # Log every 10 seconds if no data received
+                    logger.warning("⚠️ No data received from Lionel Base 3 for 10 seconds")
+                    last_activity = time.time()
 
-                                    # Train commands (TMCC1 cmd_type=01 or Legacy 32-step
-                                    # TR speed) must go to the lashup, not the single-engine path.
-                                    if command.get('is_train'):
-                                        train_id = command.get('train_id', 0)
-                                        mth_id = self.lashup_manager.get_mth_id_for_tr(train_id)
-                                        if mth_id:
-                                            # Legacy 32-step absolute speed for TRs 1-9
-                                            if command.get('type') == 'speed' and command.get('absolute') and command.get('scale') == '32_step':
-                                                dcs_speed = self.calibration_curves.convert_tmcc1_to_dcs(command.get('value', 0))
-                                                mth_cmd = f's{dcs_speed}'
-                                            else:
-                                                mth_cmd = self.convert_to_mth_protocol(command)
-                                            if mth_cmd:
-                                                logger.info(f"🔗 TR{train_id} -> MTH lashup {mth_id}: {mth_cmd}")
-                                                self.send_lashup_command(mth_id, mth_cmd, train_id)
-                                            continue
-                                        else:
-                                            logger.debug(f"🔗 TR{train_id} has no MTH lashup, ignoring")
-                                            continue
-
-                                    # Use Legacy-aware sending for Legacy commands
-                                    if protocol in ('legacy', 'legacy_train'):
-                                        if self.send_to_mth_with_legacy(command):
-                                            logger.info("✅ Legacy → MTH")
-                                    else:
-                                        # TMCC1 AUX1 option1 (0x09) is a modal
-                                        # prefix too - defer startup like the
-                                        # Legacy path so AUX1+volume = blend.
-                                        if command.get('type') == 'engine' and command.get('value') == 'startup':
-                                            eng = command.get('engine', self.current_lionel_engine)
-                                            self._aux1_prefix[f'eng{eng}'] = time.time()
-                                            continue
-                                        # TMCC1 - convert once and send directly
-                                        mth_cmd = self.convert_to_mth_protocol(command)
-                                        if mth_cmd:
-                                            logger.info(f"📤 MTH: {mth_cmd}")
-                                            self.send_wtiu_command(mth_cmd)
-                        else:
-                            # Log every 10 seconds if no data received
-                            if time.time() - last_activity > 10:
-                                logger.warning("⚠️ No data received from Lionel Base 3 for 10 seconds")
-                                last_activity = time.time()
-            
                 time.sleep(0.01)
-                
+
             except Exception as e:
                 logger.error(f"Lionel listener error: {e}")
                 time.sleep(1)
+
+    def _handle_serial_data(self, data: bytes):
+        """Parse and dispatch one chunk of serial data from the Base 3.
+
+        Runs outside lionel_lock - may perform WTIU network I/O.
+        """
+        logger.info(f"🔍 Received {len(data)} bytes: {data.hex()}")
+
+        # Broadcast to TCP proxy clients (PyTrain, etc.)
+        if self.serial_tcp_proxy:
+            self.serial_tcp_proxy.broadcast(data)
+
+        # Check for PDI packets (consist broadcasts from Base 3)
+        # PDI packets start with 0xD1 (SOP) and end with 0xDF (EOP)
+        if PDI_SOP in data:
+            self._process_pdi_broadcast(data)
+
+        # Check for 9-byte TRAIN_ADDRESS/TRAIN_UNIT multi-word commands
+        # Format: F8 <engine> 42/43 FB <engine> <data1> FB <engine> <data2>
+        # 0x42 = TRAIN_ADDRESS (assigns engine to train)
+        # 0x43 = TRAIN_UNIT (sets position: HEAD_FWD, TAIL_REV, etc.)
+        self.process_consist_commands(data)
+
+        # Buffer for handling fragmented TMCC packets
+        if not hasattr(self, '_tmcc_buffer'):
+            self._tmcc_buffer = bytearray()
+        self._tmcc_buffer.extend(data)
+
+        # Process complete packets from buffer
+        while len(self._tmcc_buffer) >= 3:
+            # Look for TMCC packet start bytes
+            # NOTE: 0xFB is NOT a start byte - it's a continuation marker for multi-word commands
+            # Valid start bytes: 0xFE (TMCC1), 0xF8 (Legacy Engine), 0xF9 (Legacy Train)
+            start_idx = -1
+            for i in range(len(self._tmcc_buffer) - 2):
+                if self._tmcc_buffer[i] in [0xFE, 0xF8, 0xF9]:
+                    start_idx = i
+                    break
+
+            if start_idx == -1:
+                # No valid start byte found, clear buffer up to last 2 bytes
+                self._tmcc_buffer = self._tmcc_buffer[-2:]
+                break
+
+            # Remove any garbage before the start byte
+            if start_idx > 0:
+                logger.debug(f"🔧 Discarding {start_idx} bytes before start byte")
+                self._tmcc_buffer = self._tmcc_buffer[start_idx:]
+
+            if len(self._tmcc_buffer) < 3:
+                break  # Need more data
+
+            # Check if this is a multi-word command (9 bytes total)
+            # Multi-word: F8/F9 + 2 bytes, then FB + 2 bytes, then FB + 2 bytes
+            # The words often arrive in separate serial reads - if the 4th
+            # byte is FB we must wait for the rest instead of consuming the
+            # leader as a standalone command (orphaned FB words are not
+            # valid packets and get discarded by resync, losing the command).
+            first_byte = self._tmcc_buffer[0]
+            is_multiword = False
+
+            if first_byte in [0xF8, 0xF9]:
+                if len(self._tmcc_buffer) >= 4 and self._tmcc_buffer[3] == 0xFB:
+                    if len(self._tmcc_buffer) < 9:
+                        break  # continuation words still in flight
+                    if self._tmcc_buffer[6] == 0xFB:
+                        is_multiword = True
+                    # else malformed - consume leader, resync drops the rest
+                elif len(self._tmcc_buffer) == 3:
+                    # Only the leader word is buffered. Parameter-index
+                    # commands are always multi-word leaders - wait for
+                    # the continuation words before consuming it.
+                    # PyTrain indices: 0x6F=variable, 0x71=param assign,
+                    # 0x72=dialog, 0x74=effects, 0x76=masking,
+                    # 0x7C=smoke, 0x7D=lighting, 0x7E=target speed.
+                    # 0x140 (R4LC) is NOT included - it collides with
+                    # relative-speed -5, a common real command.
+                    cmd_field = ((self._tmcc_buffer[1] << 8) | self._tmcc_buffer[2]) & 0x1FF
+                    if cmd_field in (0x16F, 0x171, 0x172, 0x174,
+                                     0x176, 0x17C, 0x17D, 0x17E):
+                        break  # wait for continuation words
+
+            if is_multiword:
+                # Extract 9-byte multi-word packet
+                packet = bytes(self._tmcc_buffer[:9])
+                self._tmcc_buffer = self._tmcc_buffer[9:]
+                self._packet_count += 1
+                logger.info(f"🎯 Multi-word Packet #{self._packet_count}: {packet.hex()}")
+
+                # Parse multi-word command (smoke, effects, etc.)
+                command = self._parse_multiword_packet(packet)
+                if command:
+                    protocol = command.get('protocol', 'legacy')
+                    logger.info(f"📤 {protocol.upper()}: {command.get('type')} = {command.get('value')}")
+                    if self.handle_lashup_command(command):
+                        logger.info("🔗 Lashup command handled")
+                        continue
+                    if protocol in ('legacy', 'legacy_train'):
+                        if self.send_to_mth_with_legacy(command):
+                            logger.info("✅ Legacy → MTH")
+                continue
+
+            # Extract 3-byte packet
+            packet = bytes(self._tmcc_buffer[:3])
+            self._tmcc_buffer = self._tmcc_buffer[3:]
+
+            self._packet_count += 1
+            logger.info(f"🎯 TMCC Packet #{self._packet_count}: {packet.hex()}")
+
+            # Parse and forward (handles both TMCC1 and Legacy)
+            command = self.parse_packet(packet)
+            if command:
+                protocol = command.get('protocol', 'tmcc1')
+                logger.info(f"📤 {protocol.upper()}: {command.get('type')} = {command.get('value')}")
+
+                # Check for lashup commands first
+                if self.handle_lashup_command(command):
+                    logger.info("🔗 Lashup command handled")
+                    continue
+
+                # Train commands (TMCC1 cmd_type=01 or Legacy 32-step
+                # TR speed) must go to the lashup, not the single-engine path.
+                if command.get('is_train'):
+                    train_id = command.get('train_id', 0)
+                    mth_id = self.lashup_manager.get_mth_id_for_tr(train_id)
+                    if mth_id:
+                        # Legacy 32-step absolute speed for TRs 1-9
+                        if command.get('type') == 'speed' and command.get('absolute') and command.get('scale') == '32_step':
+                            dcs_speed = self.calibration_curves.convert_tmcc1_to_dcs(command.get('value', 0))
+                            mth_cmd = f's{dcs_speed}'
+                        else:
+                            mth_cmd = self.convert_to_mth_protocol(command)
+                        if mth_cmd:
+                            logger.info(f"🔗 TR{train_id} -> MTH lashup {mth_id}: {mth_cmd}")
+                            self.send_lashup_command(mth_id, mth_cmd, train_id)
+                        continue
+                    else:
+                        logger.debug(f"🔗 TR{train_id} has no MTH lashup, ignoring")
+                        continue
+
+                # Use Legacy-aware sending for Legacy commands
+                if protocol in ('legacy', 'legacy_train'):
+                    if self.send_to_mth_with_legacy(command):
+                        logger.info("✅ Legacy → MTH")
+                else:
+                    # TMCC1 AUX1 option1 (0x09) is a modal
+                    # prefix too - defer startup like the
+                    # Legacy path so AUX1+volume = blend.
+                    if command.get('type') == 'engine' and command.get('value') == 'startup':
+                        eng = command.get('engine', self.current_lionel_engine)
+                        self._aux1_prefix[f'eng{eng}'] = time.time()
+                        continue
+                    # TMCC1 - convert once and send directly
+                    mth_cmd = self.convert_to_mth_protocol(command)
+                    if mth_cmd:
+                        logger.info(f"📤 MTH: {mth_cmd}")
+                        self.send_wtiu_command(mth_cmd)
     
     def _parse_multiword_packet(self, packet: bytes):
         """Parse 9-byte multi-word Legacy command
@@ -6718,6 +6633,16 @@ class LionelMTHBridge:
         return None
     
     def process_consist_commands(self, data: bytes):
+        """Thread-safe entry point for consist-command processing.
+
+        Called from both _handle_serial_data (outside lionel_lock) and the
+        PdiClient serial read loop (inside lionel_lock) - serialize buffer
+        access with its own lock.
+        """
+        with self._consist_lock:
+            self._process_consist_commands(data)
+
+    def _process_consist_commands(self, data: bytes):
         """Process 9-byte TRAIN_ADDRESS/TRAIN_UNIT multi-word commands for consist detection
         
         From Dave Swindell's analysis:
@@ -6959,49 +6884,69 @@ class LionelMTHBridge:
             logger.error(f"Error applying consist headlights: {e}")
 
     def _process_pdi_broadcast(self, data: bytes):
-        """Process PDI broadcast packets from Base 3 (consist info broadcasts)"""
+        """Process PDI broadcast packets from Base 3 (consist info broadcasts)
+
+        PDI packets can span multiple serial reads - accumulate in a persistent
+        buffer and extract only complete SOP..EOP frames. Stuffed bytes are
+        escaped with PDI_STF, so an EOP preceded by PDI_STF is data, not framing.
+        """
         try:
-            # Find PDI packets in the data stream
-            i = 0
-            while i < len(data):
-                if data[i] == PDI_SOP:
-                    # Found start of PDI packet - find the end
-                    for j in range(i + 1, len(data)):
-                        if data[j] == PDI_EOP:
-                            # Check if preceded by stuff byte
-                            if j > 0 and data[j-1] == PDI_STF:
-                                continue  # This EOP is stuffed, keep looking
-                            
-                            # Extract packet (excluding SOP and EOP)
-                            packet = data[i+1:j]
-                            logger.info(f"📡 PDI Broadcast: {packet.hex()}")
-                            
-                            # Check if this is a BASE_TRAIN packet (0x21)
-                            if len(packet) >= 3 and packet[0] == PdiCommand.BASE_TRAIN:
-                                train_id = packet[1]
-                                action = packet[2]
-                                logger.info(f"📡 PDI: Train {train_id} action {action:#x}")
-                                
-                                # Action 0x02 = read response, 0x01 = write response
-                                if action in (0x01, 0x02) and len(packet) > 10:
-                                    # This is consist data - parse it
-                                    result = self.pdi_client.parse_train_response(packet)
-                                    if result and result.get('consist_components'):
-                                        components = result['consist_components']
-                                        logger.info(f"📡 PDI Broadcast: TR{train_id} has {len(components)} engines")
-                                        
-                                        # Update lashup manager with this consist info
-                                        self.lashup_manager.update_lashup(train_id, components)
-                            
-                            i = j + 1
-                            break
-                    else:
-                        # No EOP found, move on
-                        i += 1
-                else:
-                    i += 1
+            if not hasattr(self, '_pdi_buffer'):
+                self._pdi_buffer = bytearray()
+            self._pdi_buffer.extend(data)
+            # Bound the buffer so noise can't grow it without limit
+            if len(self._pdi_buffer) > 4096:
+                self._pdi_buffer = self._pdi_buffer[-2048:]
+
+            while True:
+                buf = self._pdi_buffer
+                # Find SOP - a D1 preceded by PDI_STF is escaped data, not framing
+                sop = -1
+                for i in range(len(buf)):
+                    if buf[i] == PDI_SOP and (i == 0 or buf[i - 1] != PDI_STF):
+                        sop = i
+                        break
+                if sop < 0:
+                    # No SOP at all - nothing worth keeping
+                    self._pdi_buffer = bytearray()
+                    break
+                if sop > 0:
+                    del buf[:sop]
+                # Find the first un-stuffed EOP after the SOP
+                eop = -1
+                for j in range(1, len(buf)):
+                    if buf[j] == PDI_EOP and buf[j - 1] != PDI_STF:
+                        eop = j
+                        break
+                if eop < 0:
+                    break  # Incomplete packet - wait for more data
+
+                packet = bytes(buf[1:eop])
+                del buf[:eop + 1]
+                self._handle_pdi_packet(packet)
         except Exception as e:
             logger.debug(f"PDI broadcast parse error: {e}")
+
+    def _handle_pdi_packet(self, packet: bytes):
+        """Handle one complete PDI packet (payload between SOP and EOP)."""
+        logger.info(f"📡 PDI Broadcast: {packet.hex()}")
+
+        # Check if this is a BASE_TRAIN packet (0x21)
+        if len(packet) >= 3 and packet[0] == PdiCommand.BASE_TRAIN:
+            train_id = packet[1]
+            action = packet[2]
+            logger.info(f"📡 PDI: Train {train_id} action {action:#x}")
+
+            # Action 0x02 = read response, 0x01 = write response
+            if action in (0x01, 0x02) and len(packet) > 10:
+                # This is consist data - parse it
+                result = self.pdi_client.parse_train_response(packet)
+                if result and result.get('consist_components'):
+                    components = result['consist_components']
+                    logger.info(f"📡 PDI Broadcast: TR{train_id} has {len(components)} engines")
+
+                    # Update lashup manager with this consist info
+                    self.lashup_manager.update_lashup(train_id, components)
     
     def start_tmcc_monitoring(self):
         """Start TMCC packet monitoring thread"""
@@ -7112,10 +7057,11 @@ class LionelMTHBridge:
                         # Turn off whistle due to timeout
                         self.button_states['horn'] = False
                         logger.info("🔧 DEBUG: Whistle TIMEOUT - Turning OFF")
-                        
-                        # Send horn off command
-                        command = {'type': 'function', 'value': 'horn_off'}
-                        self.send_to_mth(command)
+
+                        # Send horn off to the engine the whistle was started
+                        # on, not whatever happens to be selected now
+                        engine = getattr(self, '_whistle_engine', self.current_lionel_engine)
+                        self.send_wtiu_command('bFFFD', engine=engine)
                 
                 time.sleep(0.1)  # Check every 100ms
             except Exception as e:
@@ -7126,10 +7072,6 @@ class LionelMTHBridge:
         """Stop the bridge"""
         logger.info("🛑 Stopping bridge...")
         self.running = False
-
-        # Stop command queue
-        if hasattr(self, 'command_queue') and self.command_queue:
-            self.command_queue.stop()
 
         # Stop TCP serial proxy
         if self.serial_tcp_proxy:
@@ -7201,114 +7143,6 @@ class LionelMTHBridge:
         finally:
             self.stop()
     
-    def speck_encrypt(self, plaintext):
-        """Encrypt plaintext using Speck 64/128 cipher (Mark's implementation)"""
-        if not self.use_encryption:
-            return plaintext.encode('latin1')
-        
-        try:
-            # TEMPORARY: Disable encryption to test if commands work unencrypted
-            # Use WTIU session key if available, otherwise use fixed key
-            key_to_use = self.wtiu_session_key if self.wtiu_session_key else self.speck_key
-            
-            # DEBUG: Try without encryption first
-            if self.wtiu_session_key:
-                logger.info(f"🔐 DEBUG: Session key available: {self.wtiu_session_key.hex()}")
-                logger.info("🔐 DEBUG: Trying unencrypted command first...")
-                return plaintext.encode('latin1')  # Send unencrypted for testing
-            
-            # Convert plaintext to bytes
-            if isinstance(plaintext, str):
-                plaintext_bytes = plaintext.encode('latin1')
-            else:
-                plaintext_bytes = plaintext
-            
-            # Pad to multiple of 8 bytes (64-bit blocks)
-            padding_len = (8 - len(plaintext_bytes) % 8) % 8
-            plaintext_bytes += b'\x00' * padding_len
-            
-            # Convert to 16-bit words (little-endian)
-            pt = []
-            for i in range(0, len(plaintext_bytes), 2):
-                if i+1 < len(plaintext_bytes):
-                    word = plaintext_bytes[i] | (plaintext_bytes[i+1] << 8)
-                else:
-                    word = plaintext_bytes[i]
-                pt.append(word)
-            
-            # Ensure we have exactly 2 words (32 bits) for Speck 64/128
-            if len(pt) < 2:
-                pt.extend([0] * (2 - len(pt)))
-            pt = pt[:2]
-            
-            # Expand key
-            K = []
-            for i in range(0, len(key_to_use), 2):
-                if i+1 < len(key_to_use):
-                    word = key_to_use[i] | (key_to_use[i+1] << 8)
-                else:
-                    word = key_to_use[i]
-                K.append(word)
-            
-            # Pad key to 4 words if needed
-            while len(K) < 4:
-                K.append(0)
-            K = K[:4]
-            
-            # Key expansion (Mark's exact implementation)
-            S = [0] * 22
-            b = K[0]
-            a = K[1:]
-            S[0] = b
-            for i in range(21):  # Only 21 iterations for 22 round keys
-                # Mark's RRR: x = ROR(x, 7), x += y, x ^= k, y = ROL(y, 2), y ^= x
-                # Mark calls: R(a[i % 3], b, i) where x = a[i%3], y = b, k = i
-                a_idx = i % 3
-                x = a[a_idx]  # x = a[i % 3]
-                y = b          # y = b
-                k = i          # k = i
-                
-                # x = ROR(x, 7)
-                x = (x >> 7) | ((x << 9) & 0xFFFF)  # ROR 7 (16-bit)
-                x = x & 0xFFFF  # Ensure 16-bit
-                # x += y
-                x = (x + y) & 0xFFFF
-                # x ^= k
-                x ^= k
-                # y = ROL(y, 2)
-                y = ((y << 2) | (y >> 14)) & 0xFFFF
-                # y ^= x
-                y ^= x
-                
-                # Update arrays
-                b = x
-                a[a_idx] = y
-                S[i+1] = b
-            
-            # Encryption (Mark's exact R implementation - CORRECT PARAMETER ORDER!)
-            ct = pt.copy()
-            for i in range(22):  # SPECK_ROUNDS = 22
-                # Mark's R(ct[1], ct[0], K[i]): x = ROR(x, 7), x += y, x ^= k, y = ROL(y, 2), y ^= x
-                # where x = ct[1], y = ct[0], k = S[i]
-                ct[1] = (ct[1] >> 7) | ((ct[1] << 9) & 0xFFFF)  # ROR 7 on ct[1]
-                ct[1] = (ct[1] + ct[0]) & 0xFFFF      # ct[1] += ct[0]
-                ct[1] ^= S[i]                              # ct[1] ^= K[i]
-                ct[0] = ((ct[0] << 2) | (ct[0] >> 14)) & 0xFFFF  # ROL 2 on ct[0]
-                ct[0] ^= ct[1]                            # ct[0] ^= ct[1]
-            
-            # Convert back to bytes (little-endian)
-            encrypted_bytes = bytearray()
-            for word in ct:
-                encrypted_bytes.append(word & 0xFF)
-                encrypted_bytes.append((word >> 8) & 0xFF)
-            
-            # Remove padding
-            encrypted_bytes = encrypted_bytes[:len(plaintext_bytes)]
-            
-            return bytes(encrypted_bytes)
-        except Exception as e:
-            logger.error(f"Speck encryption error: {e}")
-            return plaintext.encode('latin1')
 
     def calibrate_legacy_speed(self, _engine=1):
         """Calibrate Legacy speed mapping for smoother control"""
