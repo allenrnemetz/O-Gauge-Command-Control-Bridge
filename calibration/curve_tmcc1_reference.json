@@ -1,0 +1,131 @@
+{
+  "engine_name": "measured reference (dense measured steps, sigmoid extrapolation above)",
+  "protocol": "tmcc1",
+  "type": "conversion_curve",
+  "source": "measured speed-step reference data",
+  "timestamp": "2026-12-05",
+  "curve": [
+    {
+      "step": 1,
+      "dcs_smpH": 1.5
+    },
+    {
+      "step": 2,
+      "dcs_smpH": 2.5
+    },
+    {
+      "step": 3,
+      "dcs_smpH": 2.8
+    },
+    {
+      "step": 4,
+      "dcs_smpH": 5.0
+    },
+    {
+      "step": 5,
+      "dcs_smpH": 6.3
+    },
+    {
+      "step": 6,
+      "dcs_smpH": 8.0
+    },
+    {
+      "step": 7,
+      "dcs_smpH": 9.8
+    },
+    {
+      "step": 8,
+      "dcs_smpH": 12.0
+    },
+    {
+      "step": 9,
+      "dcs_smpH": 14.0
+    },
+    {
+      "step": 10,
+      "dcs_smpH": 16.5
+    },
+    {
+      "step": 11,
+      "dcs_smpH": 19.0
+    },
+    {
+      "step": 12,
+      "dcs_smpH": 21.5
+    },
+    {
+      "step": 13,
+      "dcs_smpH": 24.7
+    },
+    {
+      "step": 14,
+      "dcs_smpH": 27.8
+    },
+    {
+      "step": 15,
+      "dcs_smpH": 31.0
+    },
+    {
+      "step": 16,
+      "dcs_smpH": 34.5
+    },
+    {
+      "step": 17,
+      "dcs_smpH": 38.3
+    },
+    {
+      "step": 18,
+      "dcs_smpH": 41.7
+    },
+    {
+      "step": 19,
+      "dcs_smpH": 45.8
+    },
+    {
+      "step": 20,
+      "dcs_smpH": 49.5
+    },
+    {
+      "step": 21,
+      "dcs_smpH": 53.8
+    },
+    {
+      "step": 22,
+      "dcs_smpH": 58.0
+    },
+    {
+      "step": 23,
+      "dcs_smpH": 62.8
+    },
+    {
+      "step": 24,
+      "dcs_smpH": 67.8
+    },
+    {
+      "step": 25,
+      "dcs_smpH": 71.5
+    },
+    {
+      "step": 27.0,
+      "dcs_smpH": 80.6
+    },
+    {
+      "step": 29.0,
+      "dcs_smpH": 89.3
+    },
+    {
+      "step": 31.0,
+      "dcs_smpH": 97.6
+    }
+  ],
+  "fit": {
+    "type": "logistic",
+    "L": 162.451203,
+    "k": 0.11021633,
+    "x0": 24.9466,
+    "c": -9.786153,
+    "rmse": 0.2665,
+    "max_err": 0.6934,
+    "points": 25
+  }
+}

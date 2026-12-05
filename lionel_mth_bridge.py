@@ -25,6 +25,7 @@ import glob
 import http.server
 import json
 import logging
+import math
 import os
 import queue
 import random
@@ -668,8 +669,10 @@ class CalibrationCurveManager:
     def __init__(self):
         self.legacy_curve = None      # sorted list of (step, dcs_smpH)
         self.legacy_source = None     # filename loaded
+        self.legacy_fit = None        # validated sigmoid fit object, or None
         self.tmcc1_curve = None
         self.tmcc1_source = None
+        self.tmcc1_fit = None
         self._load_curves()
 
     def _load_curves(self):
@@ -682,23 +685,33 @@ class CalibrationCurveManager:
             logger.warning(f"⚠️ Calibration dir check failed: {e}")
             return
 
-        self.legacy_curve, self.legacy_source = self._load_newest("curve_legacy_*.json")
-        self.tmcc1_curve, self.tmcc1_source = self._load_newest("curve_tmcc1_*.json")
+        self.legacy_curve, self.legacy_source, self.legacy_fit = self._load_newest("curve_legacy_*.json")
+        self.tmcc1_curve, self.tmcc1_source, self.tmcc1_fit = self._load_newest("curve_tmcc1_*.json")
 
-        if self.legacy_curve:
-            logger.info(f"📐 Loaded Legacy calibration curve from {self.legacy_source} ({len(self.legacy_curve)} points)")
+        if self.legacy_fit:
+            logger.info(f"📐 Legacy speed conversion: sigmoid fit from {self.legacy_source} "
+                        f"(RMSE {self.legacy_fit.get('rmse', '?')})")
+        elif self.legacy_curve:
+            logger.info(f"📐 Loaded Legacy calibration curve from {self.legacy_source} ({len(self.legacy_curve)} points) - using interpolation")
         else:
             logger.info("📐 No Legacy calibration curve found - using linear conversion")
-        if self.tmcc1_curve:
-            logger.info(f"📐 Loaded TMCC1 calibration curve from {self.tmcc1_source} ({len(self.tmcc1_curve)} points)")
+        if self.tmcc1_fit:
+            logger.info(f"📐 TMCC1 speed conversion: sigmoid fit from {self.tmcc1_source} "
+                        f"(RMSE {self.tmcc1_fit.get('rmse', '?')})")
+        elif self.tmcc1_curve:
+            logger.info(f"📐 Loaded TMCC1 calibration curve from {self.tmcc1_source} ({len(self.tmcc1_curve)} points) - using interpolation")
         else:
             logger.info("📐 No TMCC1 calibration curve found - using linear conversion")
 
     def _load_newest(self, pattern):
-        """Return (sorted_points, filename) for the newest file matching pattern, or (None, None)."""
+        """Return (sorted_points, filename, fit) for the newest file matching pattern.
+
+        fit is the validated sigmoid-fit object from the JSON, or None when
+        absent/invalid - callers then fall back to interpolation.
+        """
         matches = glob.glob(os.path.join(self.CALIBRATION_DIR, pattern))
         if not matches:
-            return None, None
+            return None, None, None
         newest = max(matches, key=os.path.getmtime)
         try:
             with open(newest, 'r', encoding='utf-8') as f:
@@ -706,15 +719,56 @@ class CalibrationCurveManager:
             curve = data.get('curve', [])
             if not curve:
                 logger.warning(f"⚠️ Calibration curve {newest} has no 'curve' array")
-                return None, None
+                return None, None, None
             points = sorted(
                 [(float(p['step']), float(p['dcs_smpH'])) for p in curve],
                 key=lambda x: x[0]
             )
-            return points, os.path.basename(newest)
+            max_step = points[-1][0]
+            fit = data.get('fit')
+            if fit and fit.get('type') == 'logistic':
+                if self._validate_fit(fit, max_step):
+                    fit = dict(fit)  # copy - don't mutate loaded data
+                else:
+                    logger.warning(f"⚠️ Sigmoid fit in {newest} failed validation - using interpolation")
+                    fit = None
+            else:
+                fit = None
+            return points, os.path.basename(newest), fit
         except Exception as e:
             logger.warning(f"⚠️ Failed to load calibration curve {newest}: {e}")
-            return None, None
+            return None, None, None
+
+    @staticmethod
+    def _eval_logistic(fit, step):
+        """Evaluate the logistic fit: L / (1 + e^(-k*(x - x0))) + c"""
+        z = -fit['k'] * (step - fit['x0'])
+        z = max(-500.0, min(500.0, z))  # overflow guard
+        return fit['L'] / (1.0 + math.exp(z)) + fit['c']
+
+    @classmethod
+    def _validate_fit(cls, fit, max_step):
+        """Reject fits that are non-monotonic or leave sane bounds.
+
+        Evaluates integer steps 0..max_step; the curve must be non-decreasing
+        and stay within [-2, 130]. A bad fit must never reach the track.
+        """
+        try:
+            for key in ('L', 'k', 'x0', 'c'):
+                float(fit[key])
+            if fit['L'] <= 0 or fit['k'] <= 0:
+                return False
+            prev = -math.inf
+            for step in range(0, int(max_step) + 1):
+                v = cls._eval_logistic(fit, step)
+                if v < prev - 1e-9:
+                    return False
+                if v < -2.0 or v > 130.0:
+                    return False
+                prev = v
+            return True
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return False
 
     @staticmethod
     def _interpolate(points, step):
@@ -740,11 +794,16 @@ class CalibrationCurveManager:
         return max(0, min(120, round(points[-1][1])))
 
     def convert_legacy_to_dcs(self, legacy_step):
-        """Convert Legacy/TMCC2 200-step (0-199) to DCS sMPH (0-120)."""
+        """Convert Legacy/TMCC2 200-step (0-199) to DCS sMPH (0-120).
+
+        Prefers the sigmoid fit when available - piecewise-linear interpolation
+        of the convex measured curve overshoots mid-segment (worst around steps
+        45-60). Falls back to interpolation, then linear.
+        """
         if legacy_step <= 0:
             return 0
-        if legacy_step >= 199:
-            return 120
+        if self.legacy_fit:
+            return max(0, min(120, round(self._eval_logistic(self.legacy_fit, legacy_step))))
         if self.legacy_curve:
             return self._interpolate(self.legacy_curve, legacy_step)
         # Linear fallback
@@ -754,6 +813,8 @@ class CalibrationCurveManager:
         """Convert TMCC1 32-step (0-31) to DCS sMPH (0-120)."""
         if tmcc1_step <= 0:
             return 0
+        if self.tmcc1_fit:
+            return max(0, min(120, round(self._eval_logistic(self.tmcc1_fit, tmcc1_step))))
         if self.tmcc1_curve:
             return self._interpolate(self.tmcc1_curve, tmcc1_step)
         # Linear fallback
@@ -794,8 +855,6 @@ class LegacySpeedManager:
         """
         if legacy_speed <= 0:
             return 0
-        if legacy_speed >= 199:
-            return 120
         if self.curve_manager:
             return self.curve_manager.convert_legacy_to_dcs(legacy_speed)
         # Linear fallback
@@ -7295,7 +7354,7 @@ def test_connection_manually():
     else:
         logger.error("❌ Failed to connect to MTH WTIU")
 
-BRIDGE_VERSION = "v1.7.15"
+BRIDGE_VERSION = "v2.0.0"
 
 def main():
     print(f"🎯 Lionel Base 3 → MTH WTIU Bridge {BRIDGE_VERSION}")

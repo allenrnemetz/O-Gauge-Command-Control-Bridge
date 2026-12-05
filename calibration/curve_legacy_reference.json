@@ -1,0 +1,623 @@
+{
+  "engine_name": "measured reference (dense measured steps, sigmoid extrapolation above)",
+  "protocol": "legacy",
+  "type": "conversion_curve",
+  "source": "measured speed-step reference data",
+  "timestamp": "2026-12-05",
+  "curve": [
+    {
+      "step": 1,
+      "dcs_smpH": 1.5
+    },
+    {
+      "step": 2,
+      "dcs_smpH": 1.6
+    },
+    {
+      "step": 3,
+      "dcs_smpH": 1.8
+    },
+    {
+      "step": 4,
+      "dcs_smpH": 2.0
+    },
+    {
+      "step": 5,
+      "dcs_smpH": 2.1
+    },
+    {
+      "step": 6,
+      "dcs_smpH": 2.3
+    },
+    {
+      "step": 7,
+      "dcs_smpH": 2.5
+    },
+    {
+      "step": 8,
+      "dcs_smpH": 2.8
+    },
+    {
+      "step": 9,
+      "dcs_smpH": 2.9
+    },
+    {
+      "step": 10,
+      "dcs_smpH": 3.0
+    },
+    {
+      "step": 11,
+      "dcs_smpH": 3.2
+    },
+    {
+      "step": 12,
+      "dcs_smpH": 3.5
+    },
+    {
+      "step": 13,
+      "dcs_smpH": 3.7
+    },
+    {
+      "step": 14,
+      "dcs_smpH": 3.8
+    },
+    {
+      "step": 15,
+      "dcs_smpH": 4.0
+    },
+    {
+      "step": 16,
+      "dcs_smpH": 4.2
+    },
+    {
+      "step": 17,
+      "dcs_smpH": 4.5
+    },
+    {
+      "step": 18,
+      "dcs_smpH": 4.8
+    },
+    {
+      "step": 19,
+      "dcs_smpH": 5.0
+    },
+    {
+      "step": 20,
+      "dcs_smpH": 5.2
+    },
+    {
+      "step": 21,
+      "dcs_smpH": 5.4
+    },
+    {
+      "step": 22,
+      "dcs_smpH": 5.6
+    },
+    {
+      "step": 23,
+      "dcs_smpH": 5.9
+    },
+    {
+      "step": 24,
+      "dcs_smpH": 6.3
+    },
+    {
+      "step": 25,
+      "dcs_smpH": 6.4
+    },
+    {
+      "step": 26,
+      "dcs_smpH": 6.5
+    },
+    {
+      "step": 27,
+      "dcs_smpH": 6.8
+    },
+    {
+      "step": 28,
+      "dcs_smpH": 7.2
+    },
+    {
+      "step": 29,
+      "dcs_smpH": 7.5
+    },
+    {
+      "step": 30,
+      "dcs_smpH": 7.8
+    },
+    {
+      "step": 31,
+      "dcs_smpH": 8.1
+    },
+    {
+      "step": 32,
+      "dcs_smpH": 8.3
+    },
+    {
+      "step": 33,
+      "dcs_smpH": 8.7
+    },
+    {
+      "step": 34,
+      "dcs_smpH": 9.0
+    },
+    {
+      "step": 35,
+      "dcs_smpH": 9.3
+    },
+    {
+      "step": 36,
+      "dcs_smpH": 9.5
+    },
+    {
+      "step": 37,
+      "dcs_smpH": 9.8
+    },
+    {
+      "step": 38,
+      "dcs_smpH": 10.1
+    },
+    {
+      "step": 39,
+      "dcs_smpH": 10.5
+    },
+    {
+      "step": 40,
+      "dcs_smpH": 10.8
+    },
+    {
+      "step": 41,
+      "dcs_smpH": 11.2
+    },
+    {
+      "step": 42,
+      "dcs_smpH": 11.5
+    },
+    {
+      "step": 43,
+      "dcs_smpH": 11.9
+    },
+    {
+      "step": 44,
+      "dcs_smpH": 12.3
+    },
+    {
+      "step": 45,
+      "dcs_smpH": 12.6
+    },
+    {
+      "step": 46,
+      "dcs_smpH": 12.9
+    },
+    {
+      "step": 47,
+      "dcs_smpH": 13.1
+    },
+    {
+      "step": 48,
+      "dcs_smpH": 13.4
+    },
+    {
+      "step": 49,
+      "dcs_smpH": 13.2
+    },
+    {
+      "step": 50,
+      "dcs_smpH": 14.6
+    },
+    {
+      "step": 51,
+      "dcs_smpH": 14.9
+    },
+    {
+      "step": 52,
+      "dcs_smpH": 15.3
+    },
+    {
+      "step": 53,
+      "dcs_smpH": 15.7
+    },
+    {
+      "step": 54,
+      "dcs_smpH": 16.1
+    },
+    {
+      "step": 55,
+      "dcs_smpH": 16.4
+    },
+    {
+      "step": 56,
+      "dcs_smpH": 16.8
+    },
+    {
+      "step": 57,
+      "dcs_smpH": 17.2
+    },
+    {
+      "step": 58,
+      "dcs_smpH": 17.6
+    },
+    {
+      "step": 59,
+      "dcs_smpH": 18.1
+    },
+    {
+      "step": 60,
+      "dcs_smpH": 18.5
+    },
+    {
+      "step": 61,
+      "dcs_smpH": 19.0
+    },
+    {
+      "step": 62,
+      "dcs_smpH": 19.4
+    },
+    {
+      "step": 63,
+      "dcs_smpH": 19.6
+    },
+    {
+      "step": 64,
+      "dcs_smpH": 20.0
+    },
+    {
+      "step": 65,
+      "dcs_smpH": 20.6
+    },
+    {
+      "step": 66,
+      "dcs_smpH": 21.1
+    },
+    {
+      "step": 67,
+      "dcs_smpH": 21.6
+    },
+    {
+      "step": 68,
+      "dcs_smpH": 22.1
+    },
+    {
+      "step": 69,
+      "dcs_smpH": 22.5
+    },
+    {
+      "step": 70,
+      "dcs_smpH": 23.0
+    },
+    {
+      "step": 71,
+      "dcs_smpH": 23.5
+    },
+    {
+      "step": 72,
+      "dcs_smpH": 24.0
+    },
+    {
+      "step": 73,
+      "dcs_smpH": 24.5
+    },
+    {
+      "step": 74,
+      "dcs_smpH": 25.0
+    },
+    {
+      "step": 75,
+      "dcs_smpH": 25.5
+    },
+    {
+      "step": 76,
+      "dcs_smpH": 26.0
+    },
+    {
+      "step": 77,
+      "dcs_smpH": 26.5
+    },
+    {
+      "step": 78,
+      "dcs_smpH": 27.0
+    },
+    {
+      "step": 79,
+      "dcs_smpH": 27.5
+    },
+    {
+      "step": 80,
+      "dcs_smpH": 28.0
+    },
+    {
+      "step": 81,
+      "dcs_smpH": 28.5
+    },
+    {
+      "step": 82,
+      "dcs_smpH": 29.0
+    },
+    {
+      "step": 83,
+      "dcs_smpH": 29.5
+    },
+    {
+      "step": 84,
+      "dcs_smpH": 30.2
+    },
+    {
+      "step": 85,
+      "dcs_smpH": 30.7
+    },
+    {
+      "step": 86,
+      "dcs_smpH": 31.3
+    },
+    {
+      "step": 87,
+      "dcs_smpH": 31.9
+    },
+    {
+      "step": 88,
+      "dcs_smpH": 32.4
+    },
+    {
+      "step": 89,
+      "dcs_smpH": 32.9
+    },
+    {
+      "step": 90,
+      "dcs_smpH": 33.6
+    },
+    {
+      "step": 91,
+      "dcs_smpH": 34.2
+    },
+    {
+      "step": 92,
+      "dcs_smpH": 34.7
+    },
+    {
+      "step": 93,
+      "dcs_smpH": 35.2
+    },
+    {
+      "step": 94,
+      "dcs_smpH": 35.8
+    },
+    {
+      "step": 95,
+      "dcs_smpH": 36.4
+    },
+    {
+      "step": 96,
+      "dcs_smpH": 36.9
+    },
+    {
+      "step": 97,
+      "dcs_smpH": 37.5
+    },
+    {
+      "step": 98,
+      "dcs_smpH": 38.1
+    },
+    {
+      "step": 99,
+      "dcs_smpH": 38.7
+    },
+    {
+      "step": 100,
+      "dcs_smpH": 39.3
+    },
+    {
+      "step": 101,
+      "dcs_smpH": 39.9
+    },
+    {
+      "step": 102,
+      "dcs_smpH": 40.6
+    },
+    {
+      "step": 103,
+      "dcs_smpH": 41.3
+    },
+    {
+      "step": 104,
+      "dcs_smpH": 42.0
+    },
+    {
+      "step": 105,
+      "dcs_smpH": 42.7
+    },
+    {
+      "step": 106,
+      "dcs_smpH": 43.3
+    },
+    {
+      "step": 107,
+      "dcs_smpH": 43.8
+    },
+    {
+      "step": 108,
+      "dcs_smpH": 44.7
+    },
+    {
+      "step": 109,
+      "dcs_smpH": 45.4
+    },
+    {
+      "step": 110,
+      "dcs_smpH": 46.0
+    },
+    {
+      "step": 111,
+      "dcs_smpH": 46.6
+    },
+    {
+      "step": 112,
+      "dcs_smpH": 47.2
+    },
+    {
+      "step": 113,
+      "dcs_smpH": 47.9
+    },
+    {
+      "step": 114,
+      "dcs_smpH": 48.8
+    },
+    {
+      "step": 115,
+      "dcs_smpH": 49.4
+    },
+    {
+      "step": 116,
+      "dcs_smpH": 50.1
+    },
+    {
+      "step": 117,
+      "dcs_smpH": 50.8
+    },
+    {
+      "step": 118,
+      "dcs_smpH": 51.5
+    },
+    {
+      "step": 119,
+      "dcs_smpH": 52.2
+    },
+    {
+      "step": 120,
+      "dcs_smpH": 53.0
+    },
+    {
+      "step": 121,
+      "dcs_smpH": 53.8
+    },
+    {
+      "step": 122,
+      "dcs_smpH": 54.6
+    },
+    {
+      "step": 123,
+      "dcs_smpH": 55.3
+    },
+    {
+      "step": 124,
+      "dcs_smpH": 56.0
+    },
+    {
+      "step": 125,
+      "dcs_smpH": 56.8
+    },
+    {
+      "step": 126,
+      "dcs_smpH": 57.6
+    },
+    {
+      "step": 127,
+      "dcs_smpH": 58.2
+    },
+    {
+      "step": 128,
+      "dcs_smpH": 59.0
+    },
+    {
+      "step": 129,
+      "dcs_smpH": 59.6
+    },
+    {
+      "step": 130,
+      "dcs_smpH": 60.3
+    },
+    {
+      "step": 131,
+      "dcs_smpH": 61.2
+    },
+    {
+      "step": 132,
+      "dcs_smpH": 62.0
+    },
+    {
+      "step": 133,
+      "dcs_smpH": 62.7
+    },
+    {
+      "step": 134,
+      "dcs_smpH": 63.3
+    },
+    {
+      "step": 135,
+      "dcs_smpH": 64.1
+    },
+    {
+      "step": 136,
+      "dcs_smpH": 65.0
+    },
+    {
+      "step": 137,
+      "dcs_smpH": 65.8
+    },
+    {
+      "step": 138,
+      "dcs_smpH": 66.8
+    },
+    {
+      "step": 139,
+      "dcs_smpH": 67.5
+    },
+    {
+      "step": 140,
+      "dcs_smpH": 68.0
+    },
+    {
+      "step": 141,
+      "dcs_smpH": 68.9
+    },
+    {
+      "step": 142,
+      "dcs_smpH": 69.8
+    },
+    {
+      "step": 143,
+      "dcs_smpH": 71.5
+    },
+    {
+      "step": 144,
+      "dcs_smpH": 71.5
+    },
+    {
+      "step": 150.0,
+      "dcs_smpH": 76.2
+    },
+    {
+      "step": 160.0,
+      "dcs_smpH": 84.2
+    },
+    {
+      "step": 167.0,
+      "dcs_smpH": 89.8
+    },
+    {
+      "step": 175.0,
+      "dcs_smpH": 96.1
+    },
+    {
+      "step": 182.0,
+      "dcs_smpH": 101.6
+    },
+    {
+      "step": 190.0,
+      "dcs_smpH": 107.6
+    },
+    {
+      "step": 199.0,
+      "dcs_smpH": 114.2
+    }
+  ],
+  "fit": {
+    "type": "logistic",
+    "L": 184.773716,
+    "k": 0.01740038,
+    "x0": 157.4977,
+    "c": -10.213688,
+    "rmse": 0.1729,
+    "max_err": 0.9185,
+    "points": 144
+  }
+}
