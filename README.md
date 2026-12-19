@@ -6,8 +6,6 @@
 
 ---
 
-## What does this do?
-
 If you have MTH Proto-Sound locomotives (PS2 or PS3) and a Lionel remote (Cab-1L, Cab-2, or Cab-3), this software lets you run the MTH engines with the remote you already know. Speed, direction, whistle, bell, smoke, couplers, lights, startup and shutdown all work, including lashups.
 
 It runs on a Raspberry Pi or any small Linux computer next to your layout. The computer listens to the commands coming out of your Lionel Base 3 and translates them over WiFi into commands the MTH WTIU understands. The engines can't tell the difference.
@@ -18,7 +16,7 @@ Speed matching is based on real measurements. We measured how fast Lionel locomo
 Your remote → Base 3 → SER2 cable → Pi/Linux PC → WiFi → WTIU → your MTH engines
 ```
 
-## What you'll need
+## Hardware
 
 | Piece | What it's for |
 |-------|---------------|
@@ -52,7 +50,7 @@ That's it. The bridge is running, and it will start itself every time the machin
 
 > If nothing happens when you double-click: right-click the icon, then *Allow launching* (or Properties, Permissions, allow executing). The file **START HERE.txt** in the download walks through the same steps in even plainer language.
 
-### Checking that it's alive
+### Testing
 
 Open a terminal and run:
 
@@ -70,7 +68,7 @@ Monitoring Lionel Base 3 for TMCC packets...
 
 Now pick up your Lionel remote, select the engine number from the MTH app, and give it some throttle. Press Ctrl-C to stop watching the log (the bridge keeps running).
 
-## What the buttons do
+## Controls
 
 ### Legacy remotes (Cab-2 / Cab-3)
 
@@ -121,11 +119,17 @@ When you break up the lashup on the remote, the bridge breaks it up on the WTIU 
 
 ## Extras
 
-**WLED layout lighting.** If you have a WLED-driven LED strip (the usual ESP32 setup), the bridge can run your layout lighting from the remote too, including a 15-minute day/night cycle with a moon at night. Say yes to WLED during the install and give it the controller's IP address.
+### WLED layout lighting
 
-**PyTrain / other software.** The bridge shares the serial port over TCP on port 5111, so programs like PyTrain can watch and talk to the Base 3 at the same time. It's on by default. The `tcp_proxy` section in the config turns it off if you don't want it.
+If you have a WLED-driven LED strip (the usual ESP32 setup), the bridge can run your layout lighting from the remote too, including a 15-minute day/night cycle with a moon at night. Say yes to WLED during the install and give it the controller's IP address.
 
-**Home Assistant.** There's a companion integration in this repo: connection status, engine counts, and per-engine sensors in your HA dashboard. It's read-only. It can't move your trains. Install through HACS:
+### PyTrain and other software
+
+The bridge shares the serial port over TCP on port 5111, so programs like PyTrain can watch and talk to the Base 3 at the same time. It's on by default. The `tcp_proxy` section in the config turns it off if you don't want it.
+
+### Home Assistant
+
+There's a companion integration in this repo: connection status, engine counts, and per-engine sensors in your HA dashboard. It's read-only. It can't move your trains. Install through HACS:
 
 [![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?category=integration&owner=allenrnemetz&repository=O-Gauge-Command-Control-Bridge)
 
@@ -142,7 +146,7 @@ cd ~/lionel-mth-bridge
 ./update.sh
 ```
 
-## Advanced: installing by hand
+## Manual installation
 
 If you'd rather use SSH and the terminal than the wizard:
 
