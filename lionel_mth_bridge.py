@@ -2510,7 +2510,16 @@ class LionelMTHBridge:
         self.protowhistle_states = {}  # {engine: True/False}
         self.quilling_intensity = {}  # {engine: last_intensity} for pitch tracking
         self.protowhistle_capable = {}  # {engine: True/False/None} - None = unknown, try once
-        
+        # Restore flags from the persisted capability cache (the cache loads
+        # earlier in __init__, before this dict exists, so it can't be done
+        # inside _load_engine_mappings)
+        for _dcs, _caps in self.engine_capabilities.items():
+            _pw = bool(_caps.get('protowhistle'))
+            self.protowhistle_capable[_dcs - 1] = _pw
+            for _lk, _av in self.discovered_mth_engines.items():
+                if _av == _dcs:
+                    self.protowhistle_capable[int(_lk)] = _pw
+
         # Smoke state tracking per engine (Legacy cycles: off -> low -> med -> high)
         # MTH commands: abE=off, ab12=min, ab11=med, ab10=max, abF=on
         self.smoke_states = {}  # {engine: 0=off, 1=low, 2=med, 3=high}
@@ -3921,14 +3930,17 @@ class LionelMTHBridge:
                 pass
             self.mth_socket = None
     
-    def discover_mth_engines(self):
-        """Discover available MTH engines from WTIU using I0 command"""
+    def discover_mth_engines(self, force=False):
+        """Discover available MTH engines from WTIU using I0 command.
+
+        force=True re-queries capabilities even for engines already in the
+        cache (manual refresh - picks up renames done in the MTH app)."""
         if not self.mth_connected or not self.mth_socket:
             logger.warning("⚠️ Not connected to WTIU - cannot discover engines")
             return False
         
         try:
-            logger.info("🔍 Discovering MTH engines via I0 command...")
+            logger.debug("🔍 Discovering MTH engines via I0 command...")
             
             # Don't clear discovered_mth_engines until we have new data
             # This prevents race conditions with PDI queries
@@ -3957,7 +3969,7 @@ class LionelMTHBridge:
                 # Wait a moment for WTIU to process, then read response
                 time.sleep(0.1)
                 response = self.mth_socket.recv(512).decode('latin-1')
-            logger.info(f"🔍 I0 response: {response.strip()[:100]}...")
+            logger.debug(f"🔍 I0 response: {response.strip()[:100].replace(chr(13), ' ').replace(chr(10), ' ')}")
             
             # Parse I0 response - WTIU returns hex bytes representing engine bitmap
             # Format: I0:HH,HH,HH,... okay (13 bytes, engine 1 = bit 0 of byte 0)
@@ -3970,7 +3982,7 @@ class LionelMTHBridge:
                         hex_part = hex_match.group(1).strip()
                         hex_bytes = [h.strip() for h in hex_part.split(",") if h.strip()]
                         
-                        logger.info(f"🔍 I0 hex bytes: {hex_bytes}")
+                        logger.debug(f"🔍 I0 hex bytes: {hex_bytes}")
                         
                         # Bitmap is reversed: rightmost bit of last byte = engine 1
                         # So we read from the end backwards
@@ -3986,7 +3998,7 @@ class LionelMTHBridge:
                                         engine_num = reverse_byte_idx * 8 + bit + 1
                                         if 1 <= engine_num <= 99:
                                             new_available_engines.append(engine_num)
-                                            logger.info(f"🚂 Found engine {engine_num} (byte {byte_idx}, bit {bit}, reverse_idx {reverse_byte_idx})")
+                                            logger.debug(f"🚂 Found engine {engine_num} (byte {byte_idx}, bit {bit}, reverse_idx {reverse_byte_idx})")
                             except ValueError:
                                 continue
                 except Exception as e:
@@ -3994,8 +4006,18 @@ class LionelMTHBridge:
             
             self.mth_socket.settimeout(5.0)
             
+            # Log roll-call results once per state change, not every minute:
+            # I0 only answers for engines awake on the track right now, so an
+            # idle layout scans empty for hours and an active session scans
+            # unchanged - neither is news.
+            rollcall = sorted(new_available_engines)
+            rollcall_changed = rollcall != getattr(self, '_last_rollcall', None)
+            if rollcall_changed:
+                self._last_rollcall = list(rollcall)
+
             if new_available_engines:
-                logger.info(f"✅ Found {len(new_available_engines)} MTH engines: {new_available_engines}")
+                if rollcall_changed:
+                    logger.info(f"✅ MTH engines on the layout: {rollcall}")
 
                 with self.engine_data_lock:
                     # NOTE: engines missing from I0 keep their mappings. I0 is a
@@ -4029,12 +4051,30 @@ class LionelMTHBridge:
                     # them to tell a moved engine from a different locomotive
                     prev_names = dict(self.engine_names)
 
-                # Query capabilities for each engine (also gets engine names)
+                # Query capabilities (name, type, ProtoWhistle) for engines we
+                # don't know yet - but patiently. Interrogation responses are
+                # the weakest signal in DCS: they lose any collision with the
+                # forwarded command stream, and marginal engines only answer
+                # when conditions are right. Hammering every engine every
+                # minute never once succeeded in production and stalled the
+                # forwarding path behind mth_lock while it tried. Instead:
+                # one engine per scan, round-robin, only when no user/forward
+                # traffic has used the radio in the last few seconds. Engines
+                # already in the cache are never re-queried (a manual refresh
+                # forces re-query for renames).
                 fresh_names = {}
-                for dcs_engine in engines_to_query:
-                    name = self.query_engine_capabilities(dcs_engine)
+                needy = [e for e in engines_to_query if self._needs_capability_query(e, force)]
+                quiet = (time.time() - getattr(self, '_last_wtiu_command_time', 0)) > 5.0
+                if needy and quiet:
+                    rr = getattr(self, '_cap_query_rr', 0)
+                    pick = needy[rr % len(needy)]
+                    self._cap_query_rr = rr + 1
+                    name = self.query_engine_capabilities(pick)
+                    self._record_capability_query_result(pick, bool(name))
                     if name:
-                        fresh_names[dcs_engine] = name
+                        fresh_names[pick] = name
+                elif needy:
+                    logger.debug(f"🔍 Deferring capability query for {len(needy)} engine(s) - radio channel busy")
 
                 # Follow engines that were re-discovered at a new DCS address
                 self._reconcile_mth_identities(new_available_engines, prev_names, fresh_names)
@@ -4044,7 +4084,8 @@ class LionelMTHBridge:
 
                 return True
             else:
-                logger.info("ℹ️ No MTH engines found via I0 (WTIU engine database is empty)")
+                if rollcall_changed:
+                    logger.info("ℹ️ No MTH engines answered the I0 roll call (engines asleep or track power off)")
                 self.mth_socket.settimeout(5.0)
                 
                 return len(self.available_mth_engines) > 0
@@ -4058,6 +4099,32 @@ class LionelMTHBridge:
             logger.error(f"❌ Engine discovery failed: {e}")
             return False
     
+    def _needs_capability_query(self, dcs_engine, force=False):
+        """True if this engine's name/capabilities aren't in the cache yet,
+        and enough time has passed since its last failed attempt. Engines
+        with marginal response paths fail often, and each attempt holds
+        mth_lock for seconds - so failures back off (5 min, 10 min, ...
+        capped at 30) instead of stalling the forwarding path every minute."""
+        if force:
+            return True
+        caps = self.engine_capabilities.get(dcs_engine)
+        if caps and caps.get('name') and str(dcs_engine) in self.engine_names:
+            return False
+        fails, last = getattr(self, '_cap_query_backoff', {}).get(dcs_engine, (0, 0))
+        if fails < 3:
+            return True
+        return (time.time() - last) > min(300 * (fails - 2), 1800)
+
+    def _record_capability_query_result(self, dcs_engine, success):
+        """Track per-engine interrogation backoff state."""
+        if not hasattr(self, '_cap_query_backoff'):
+            self._cap_query_backoff = {}
+        if success:
+            self._cap_query_backoff.pop(dcs_engine, None)
+        else:
+            fails, _ = self._cap_query_backoff.get(dcs_engine, (0, 0))
+            self._cap_query_backoff[dcs_engine] = (fails + 1, time.time())
+
     def query_engine_capabilities(self, dcs_engine):
         """Query engine capabilities - get engine name, type, and ProtoWhistle support"""
         assert self.mth_socket is not None
@@ -4227,6 +4294,13 @@ class LionelMTHBridge:
                     self.discovered_mth_engines = data.get('discovered_mth_engines', {})
                     self.available_mth_engines = data.get('available_mth_engines', [])
                     self.engine_names = data.get('engine_names', {})
+                    # Capability cache (name/type/ProtoWhistle per engine) -
+                    # keys come back from JSON as strings, restore int keys
+                    for k, v in data.get('engine_capabilities', {}).items():
+                        try:
+                            self.engine_capabilities[int(k)] = v
+                        except (ValueError, TypeError):
+                            continue
                     logger.info(f"🔗 Loaded {len(self.discovered_mth_engines)} engine mappings from disk")
                     for lionel, mth in self.discovered_mth_engines.items():
                         name = self.engine_names.get(str(mth), "Unknown")
@@ -4240,9 +4314,19 @@ class LionelMTHBridge:
             data = {
                 'discovered_mth_engines': self.discovered_mth_engines,
                 'available_mth_engines': self.available_mth_engines,
-                'engine_names': self.engine_names
+                'engine_names': self.engine_names,
+                'engine_capabilities': self.engine_capabilities
             }
+            # Discovery runs every minute and used to rewrite this file (and
+            # log a line) every single time even though the content almost
+            # never changes. Skip the write when nothing is different.
+            # Compare the serialized form: JSON normalizes int dict keys to
+            # strings, so comparing raw dicts would never match.
+            blob = json.dumps(data, sort_keys=True)
+            if blob == getattr(self, '_last_saved_mappings_blob', None):
+                return
             _atomic_json_dump(self.ENGINE_MAPPINGS_FILE, data)
+            self._last_saved_mappings_blob = blob
             logger.info(f"💾 Saved {len(self.discovered_mth_engines)} engine mappings to disk")
         except Exception as e:
             logger.error(f"❌ Could not save engine mappings: {e}")
@@ -4327,7 +4411,7 @@ class LionelMTHBridge:
         logger.info("🔄 Manual engine refresh triggered")
         try:
             if self.mth_connected:
-                self.discover_mth_engines()
+                self.discover_mth_engines(force=True)
         except Exception as e:
             logger.error(f"❌ WTIU refresh error: {e}")
         try:
@@ -4804,6 +4888,7 @@ class LionelMTHBridge:
         reselect next command) and False is returned so the caller can skip
         sending a command that would land on the wrong engine.
         """
+        assert self.mth_socket is not None
         try:
             # Flush stale data so we read THIS command's response
             self.mth_socket.setblocking(False)
@@ -5150,6 +5235,11 @@ class LionelMTHBridge:
                     # No PDI query needed - TRAIN_ADDRESS detection handles this
                     if cmd_code != 0x12C:
                         logger.info(f"🔗 New TR{train_id} detected (using TRAIN_ADDRESS detection)")
+                        # Mark immediately so this logs once per train, not on
+                        # every command - TRAIN_ADDRESS detection never runs a
+                        # PDI query, so nothing else ever adds the train here.
+                        # Cleared on lashup breakup, so a rebuilt train re-announces.
+                        self.queried_trains.add(train_id)
             return True
         
         return False
@@ -6391,11 +6481,15 @@ class LionelMTHBridge:
 
                 if data:
                     last_activity = time.time()
+                    self._idle_warned = False
                     self._handle_serial_data(data)
-                elif time.time() - last_activity > 10:
-                    # Log every 10 seconds if no data received
-                    logger.warning("⚠️ No data received from Lionel Base 3 for 10 seconds")
-                    last_activity = time.time()
+                elif time.time() - last_activity > 600 and not getattr(self, '_idle_warned', False):
+                    # Silence is the normal state - the Base 3 only transmits
+                    # when buttons are pressed. Log once per idle period, not
+                    # every 10 seconds: a repeated warning here was 90% of the
+                    # journal and hid real messages.
+                    self._idle_warned = True
+                    logger.info("ℹ️ No data from Lionel Base 3 for 10 minutes - normal when the layout is idle; if trains are running, check the SER2 connection")
 
                 time.sleep(0.01)
 
@@ -7084,7 +7178,7 @@ class LionelMTHBridge:
                         logger.debug("🔄 Skipping periodic discovery - lashup creation in progress")
                         continue
                     if self.mth_connected:
-                        logger.info("🔄 Periodic MTH engine re-discovery...")
+                        logger.debug("🔄 Periodic MTH engine re-discovery...")
                         self.discover_mth_engines()
                     # Retry the Base 3 library scan while it stays empty (e.g.
                     # the base was offline at bridge startup). The scan is
@@ -7354,7 +7448,7 @@ def test_connection_manually():
     else:
         logger.error("❌ Failed to connect to MTH WTIU")
 
-BRIDGE_VERSION = "v2.0.0"
+BRIDGE_VERSION = "v2.0.1"
 
 def main():
     print(f"🎯 Lionel Base 3 → MTH WTIU Bridge {BRIDGE_VERSION}")

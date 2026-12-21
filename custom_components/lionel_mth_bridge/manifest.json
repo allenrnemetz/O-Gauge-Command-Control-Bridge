@@ -3,8 +3,10 @@
     "name": "O Gauge Command Control Bridge",
     "documentation": "https://github.com/allenrnemetz/O-Gauge-Command-Control-Bridge",
     "issue_tracker": "https://github.com/allenrnemetz/O-Gauge-Command-Control-Bridge/issues",
-    "codeowners": ["@allenrnemetz"],
+    "codeowners": [
+        "@allenrnemetz"
+    ],
     "config_flow": true,
     "iot_class": "local_polling",
-    "version": "2.0.0"
+    "version": "2.0.1"
 }
