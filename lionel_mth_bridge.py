@@ -47,7 +47,7 @@ except Exception:
 
 # Thunder sound player helper
 
-def play_thunder(delay_ms: int, sound_dir: str = "/home/arnemetz/Layout Sounds", audio_device: str = "plughw:2,0") -> None:
+def play_thunder(delay_ms: int, sound_dir: str = "/home/arnemetz/Layout Sounds", audio_device: str = "default") -> None:
     """Play thunder sound after a delay (simulates distance from lightning).
 
     Selects appropriate thunder file based on delay:
@@ -59,7 +59,7 @@ def play_thunder(delay_ms: int, sound_dir: str = "/home/arnemetz/Layout Sounds",
     Args:
         delay_ms: Delay in milliseconds before playing thunder
         sound_dir: Directory containing thunder WAV files
-        audio_device: ALSA audio device (e.g. "plughw:2,0" for USB audio)
+        audio_device: ALSA audio device (e.g. "default", or "plughw:2,0" for a specific USB card)
     """
     time.sleep(delay_ms / 1000.0)
     
@@ -217,7 +217,7 @@ class Config:
                 "moon_length": 5,
                 "lightning_every_n_cycles": 3,
                 "sound_dir": "/home/arnemetz/Layout Sounds",
-                "audio_device": "plughw:2,0",
+                "audio_device": "default",
                 "thunder_enabled": True,
                 "off_on_startup": False,
                 # Mapping: {"<acc_address>": {"<data_field>": "action"}}
@@ -2406,7 +2406,7 @@ class LionelMTHBridge:
 
                 # Create thunder callback if sound is enabled
                 sound_dir = wled_cfg.get('sound_dir', '/home/arnemetz/Layout Sounds')
-                audio_device = wled_cfg.get('audio_device', 'plughw:2,0')
+                audio_device = wled_cfg.get('audio_device', 'default')
                 thunder_enabled = wled_cfg.get('thunder_enabled', True)
                 thunder_cb = None
                 if thunder_enabled:
