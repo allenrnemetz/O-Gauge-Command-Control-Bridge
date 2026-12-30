@@ -18,14 +18,12 @@ Your remote → Base 3 → SER2 cable → Pi/Linux PC → WiFi → WTIU → your
 
 ## Hardware
 
-| Piece | What it's for |
-|-------|---------------|
-| Lionel Base 3 (6-82972) | Receives your remote's commands |
-| Lionel Cab-1L, Cab-2, or Cab-3 remote | The controller in your hand |
-| Lionel LCS SER2 (6-81326) | Serial output from the Base 3 |
-| FTDI USB-to-serial adapter | Connects the SER2 to the computer |
-| MTH WTIU (50-1039) | Talks to your MTH engines on the track |
-| Raspberry Pi (3B+ or newer) or any small Linux PC | Runs the bridge software |
+- Lionel Base 3 (6-82972)
+- Lionel Cab-1L, Cab-2, or Cab-3 remote
+- Lionel LCS SER2 (6-81326)
+- FTDI USB-to-serial adapter
+- MTH WTIU (50-1039)
+- Raspberry Pi (3B+ or newer) or any small Linux PC
 
 Everything needs to be on the same home network, especially the bridge computer and the WTIU.
 
@@ -72,8 +70,8 @@ Now pick up your Lionel remote, select the engine number from the MTH app, and g
 
 ### Legacy remotes (Cab-2 / Cab-3)
 
-| Control | What your MTH engine does |
-|---------|---------------------------|
+| Control | MTH engine response |
+|---------|---------------------|
 | Speed dial | 200-step speed control, matched to real Lionel speeds |
 | Direction | Forward/reverse |
 | Whistle slider | ProtoWhistle with pitch control |
@@ -92,8 +90,8 @@ Now pick up your Lionel remote, select the engine number from the MTH app, and g
 
 ### TMCC remotes (Cab-1L)
 
-| Control | What your MTH engine does |
-|---------|---------------------------|
+| Control | MTH engine response |
+|---------|---------------------|
 | Speed knob | 32-step speed control |
 | Direction | Forward/reverse toggle |
 | Whistle (hold) | Whistle sounds while held |
